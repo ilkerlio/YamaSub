@@ -1,0 +1,316 @@
+"""Arayüzü baştan sona sahte bir LLM sunucusuyla dener (internet ve anahtar gerekmez)."""
+import json
+import os
+import re
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+QtWidgets = pytest.importorskip("PySide6.QtWidgets")
+from PySide6.QtCore import QEventLoop, QTimer  # noqa: E402
+
+from altyazi import config, evaluate, project, sources, subs  # noqa: E402
+from altyazi.gui import dialogs, window  # noqa: E402
+from altyazi.llm import LLM  # noqa: E402
+
+EXAMPLES = Path(__file__).parent.parent / "ornek"
+TERMS = {"terms": [
+    {"source": "仲間", "variants": ["nakama", "yoldaş", "arkadaş"], "suggested": "yoldaş", "note": "Ekip bağı",
+     "everyday": ["arkadaş"]},
+    {"source": "霊圧", "variants": ["reiatsu", "ruhsal baskı"], "suggested": "reiatsu", "note": "Güç kavramı"},
+    {"source": "先輩", "variants": ["senpai", "abi"], "suggested": "abi", "note": "Hitap", "everyday": ["abi"]},
+    {"source": "隊長", "variants": ["kaptan", "komutan"], "suggested": "kaptan", "note": "Unvan"}]}
+LINES = {"俺たちは仲間だ。": "Biz {仲間}yız.", "仲間を見捨てることはできない。": "{仲間}larımızı yüzüstü bırakamayız.",
+         "先輩、霊圧が消えました。": "{先輩}, {霊圧} kayboldu.", "この霊圧…まさか、隊長か？": "Bu {霊圧}... Yoksa {隊長} mı?",
+         "ハルカさん、逃げてください！": "Haruka-san, lütfen kaçın!", "逃げない。仲間がいるからな。": "Kaçmam. Çünkü dostlarım var."}
+
+
+class Handler(BaseHTTPRequestHandler):
+    status = 200
+    busy: set = set()  # bu modeller 503 döner
+    repairs: dict = {}  # özgün satır -> düzeltilmiş metin
+    systems: list = []
+
+    def do_GET(self):
+        self.reply({"data": [{"id": "models/test-model"}]})
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        req = json.loads(body["messages"][1]["content"])
+        Handler.systems.append(body["messages"][0]["content"])
+        if body["model"] in Handler.busy:
+            return self.reply({}, 503)
+        g = {x["source"]: x["target"] for x in req.get("glossary", [])}
+        fill = lambda text: re.sub(r"\{(.+?)\}", lambda m: g.get(m.group(1), {"先輩": "senpai"}.get(m.group(1), "???")), text)
+        fill = lambda text, fill=fill: fill(text)[:1].upper() + fill(text)[1:]
+        if "subtitle" in req:
+            answer = {"terms": [t for t in TERMS["terms"] if t["source"] not in req["known"]]}
+        elif "problems" in req["lines"][0]:
+            answer = {"lines": [{"id": l["id"], "text": Handler.repairs[l["source"]]} for l in req["lines"]
+                                if l["source"] in Handler.repairs]}  # düzeltilemeyen satır kullanıcıya kalır
+        else:
+            answer = {"lines": [{"id": l["id"], "text": fill(LINES.get(l["text"], "Çeviri."))} for l in req["lines"]]}
+        self.reply({"usage": {"total_tokens": 100}, "choices": [{"message": {"content": json.dumps(answer)}}]})
+
+    def reply(self, obj, status=None):
+        data = json.dumps(obj).encode()
+        self.send_response(status or Handler.status)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args):
+        pass
+
+
+def wait(busy, ms=20000):
+    loop, timer, late = QEventLoop(), QTimer(), []
+    timer.timeout.connect(lambda: busy() or loop.quit())
+    timer.start(10)
+    QTimer.singleShot(ms, lambda: (late.append(1), loop.quit()))
+    loop.exec()
+    assert not busy(), "iş zamanında bitmedi"
+
+
+def shot(widget, name):
+    if os.environ.get("SHOTS"):
+        QtWidgets.QApplication.processEvents()
+        widget.grab().save(f"{os.environ['SHOTS']}/{name}.png")
+
+
+@pytest.fixture
+def app(tmp_path, monkeypatch):
+    """Pencereyi geçici ayar klasörü ve sahte sunucuyla açar."""
+    Handler.status, Handler.busy, Handler.repairs, Handler.systems = 200, set(), {}, []
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("APPDATA", str(tmp_path / "ayar"))
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setattr(config, "get_secret", lambda name: "")
+    qt = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    qt.setStyle("Fusion")
+    boxes = []
+    for module in (window, dialogs):
+        monkeypatch.setattr(module.QMessageBox, "warning", lambda *a: boxes.append(a[-1]))
+        monkeypatch.setattr(module.QMessageBox, "information", lambda *a: boxes.append(a[-1]))
+        monkeypatch.setattr(module.QMessageBox, "question", lambda *a: QtWidgets.QMessageBox.Yes)
+        monkeypatch.setattr(module, "LLM", lambda *a, **k: LLM(*a, sleep=lambda s: None, **k))
+    config.save(config.Settings(llm_url=f"http://127.0.0.1:{server.server_port}", use_anilist=False,
+                                use_forums=False, min_mentions=3))
+    w = window.MainWindow()
+    w.show()
+    w.boxes = boxes
+    yield w
+    if w.worker:
+        w.worker.wait()
+    w.dirty = False
+    w.close()
+    server.shutdown()
+    server.server_close()
+
+
+def open_example(w):
+    w.load_path(EXAMPLES / "ornek.srt")
+    wait(lambda: w.worker)
+    w.imported = sources.import_file(EXAMPLES / "ornek_forum.txt")
+
+
+def test_full_flow(app, tmp_path, monkeypatch):
+    w = app
+    w.title.setText("Örnek")
+    open_example(w)
+    assert w.player.b_play.isEnabled()  # aynı adlı video kendiliğinden bulundu
+    w.run_all()
+    assert not w.b_translate.isEnabled()  # iş sürerken ikinci iş başlatılamaz
+    wait(lambda: w.worker)
+    picked = {t.source: (t.chosen, t.status) for t in w.terms}
+    assert picked == {"仲間": ("nakama", "güçlü"), "霊圧": ("ruhsal baskı", "güçlü"), "隊長": ("kaptan", "zayıf")}
+    assert w.doc.cues[4].target == "Haruka-san, lütfen kaçın!"
+    assert w.doc.cues[2].target == "Senpai, ruhsal baskı kayboldu."
+    assert "%83 (5/6)" in w.score.text() and w.issues.count() == 1  # son satır terimi kullanmıyor
+
+    w.term_table.selectRow(0)
+    w.player.player.setPosition(4000)
+    w._go_to(1)
+    wait(lambda: w.player.row != 1)
+    shot(w, "ana")
+
+    w.cue_table.item(5, 2).setText("Kaçmam. Çünkü nakamalarım var.")
+    w._check()
+    assert "%100" in w.score.text() and w.issues.count() == 0
+    w.undo()
+    assert w.doc.cues[5].target == "Kaçmam. Çünkü dostlarım var."
+    box = w.term_table.cellWidget(0, 1)
+    box.setCurrentText("yoldaş")
+    box.activated.emit(1)
+    w._check()
+    assert w.terms[0].status == "elle" and "%100" not in w.score.text()
+
+    monkeypatch.setattr(window.QFileDialog, "getSaveFileName", lambda *a: (str(tmp_path / "x.srt"), ""))
+    w.export()
+    assert subs.load(tmp_path / "x.srt").cues[2].source == "Senpai, ruhsal baskı kayboldu."
+    monkeypatch.setattr(window.QFileDialog, "getSaveFileName", lambda *a: (str(tmp_path / "p"), ""))
+    w.save_project()
+    assert not w.dirty and len(project.load(tmp_path / "p.altyazi").terms) == 3
+
+    # Aynı serinin sonraki bölümünde elle verilen karar korunur
+    open_example(w)
+    w.run_terms()
+    wait(lambda: w.worker)
+    assert (w.terms[0].chosen, w.terms[0].status, w.terms[0].saved) == ("yoldaş", "elle", True)
+    assert not w.boxes
+
+
+def test_row_editing(app, monkeypatch):
+    w = app
+    open_example(w)
+    w.cue_table.selectRow(0)
+    w.cue_table.selectionModel().select(w.cue_table.model().index(1, 0), w.cue_table.selectionModel().SelectionFlag.Select
+                                        | w.cue_table.selectionModel().SelectionFlag.Rows)
+    w.merge_rows()
+    assert len(w.doc.cues) == 5 and w.cue_table.rowCount() == 5
+    w.split_row()
+    assert w.doc.cues[1].source == "仲間を見捨てることはできない。"
+    w.cue_table.selectRow(5)
+    w.delete_rows()
+    monkeypatch.setattr(window.QInputDialog, "getDouble", lambda *a: (1.5, True))
+    w.shift_times()
+    assert len(w.doc.cues) == 5 and w.doc.cues[0].start == 2500
+    for _ in range(4):
+        w.undo()
+    assert len(w.doc.cues) == 6 and w.doc.cues[0].start == 1000 and not w.undo_stack
+    w.search.setText("隊長")
+    assert [r for r in range(6) if not w.cue_table.isRowHidden(r)] == [3]
+
+
+def test_failure_keeps_work_and_resumes(app):
+    w = app
+    open_example(w)
+    w.doc.cues[0].target = "Elle çevrildi."
+    Handler.status = 500
+    w.run_translate()
+    wait(lambda: w.worker)
+    assert "sunucu hatası" in w.boxes[-1] and w.doc.cues[0].target == "Elle çevrildi."
+    Handler.status = 200
+    w.run_translate()
+    wait(lambda: w.worker)
+    assert w.doc.cues[0].target == "Elle çevrildi." and all(c.target for c in w.doc.cues)
+    w.cue_table.selectRow(0)
+    w.retranslate()
+    wait(lambda: w.worker)
+    assert w.doc.cues[0].target != "Elle çevrildi."
+
+
+def test_recovery_after_crash(app):
+    w = app
+    open_example(w)
+    w.cue_table.item(0, 2).setText("kaybolmasın")
+    w._autosave()
+    other = window.MainWindow()  # program çökmüş ve yeniden açılmış gibi
+    other.offer_recovery()
+    assert other.doc.cues[0].target == "kaybolmasın" and other.dirty
+    other.close()
+    assert not config.autosave_path().exists()
+
+
+def test_batch_and_dialogs(app, tmp_path):
+    w = app
+    files = []
+    for n in (1, 2):
+        files.append(tmp_path / f"b{n}.srt")
+        files[-1].write_bytes((EXAMPLES / "ornek.srt").read_bytes())
+    files.append(tmp_path / "bozuk.srt")
+    files[-1].write_text("altyazı değil", encoding="utf-8")
+    d = dialogs.BatchDialog("Örnek", w.settings, w._llm, w.glossary, w)
+    d.set_files(files)
+    d.show()
+    d.start_or_stop()
+    wait(lambda: d.worker)
+    states = [d.table.item(i, 1).text() for i in range(3)]
+    assert states[0].startswith("Bitti") and states[1].startswith("Bitti") and states[2].startswith("Olmadı")
+    assert len(subs.load(tmp_path / "b2.tr.srt").cues) == 6
+    shot(d, "toplu")
+    d.start_or_stop()
+    wait(lambda: d.worker)
+    assert d.table.item(0, 1).text().startswith("Atlandı")
+    d.close()
+
+    s = dialogs.SettingsDialog(w.settings, w)
+    s.show()
+    shot(s, "ayarlar")
+    s._try_key()
+    assert "1 model" in w.boxes[-1] and s.model.count() == 1
+    s.extra.setPlainText("Hitapları koru")
+    s.store()
+    assert config.load().extra_prompt == "Hitapları koru"
+    assert config.load().honorifics and config.load().fallbacks() == ["gemini-3.6-flash", "gemini-3.5-flash-lite"]
+    assert "Listede olmayan: gemini-3.8-flash, gemini-3.6-flash, gemini-3.5-flash-lite" in w.boxes[-2]
+
+
+def test_report(app, tmp_path, monkeypatch):
+    w = app
+    open_example(w)
+    w.run_terms()
+    wait(lambda: w.worker)
+    monkeypatch.setattr(window.QFileDialog, "getOpenFileName", lambda *a: (str(EXAMPLES / "ornek.srt"), ""))
+    monkeypatch.setattr(window.QFileDialog, "getSaveFileName", lambda *a: (str(tmp_path / "r.md"), ""))
+    w.run_compare()
+    wait(lambda: w.worker)
+    text = (tmp_path / "r.md").read_text(encoding="utf-8")
+    assert "| Sözlüksüz | %0 (0/6) |" in text and "| Sözlüklü | %83 (5/6) |" in text
+    assert "3 terimin 2 tanesinde" in text and all(not c.target for c in w.doc.cues)
+    assert evaluate.changed_by_community(w.terms)
+
+
+def test_missing_honorific_is_flagged_and_fixed(app):
+    """Eski sürümle çevrilmiş bölüm: ekler baştan çeviri yapmadan tamamlanır."""
+    w = app
+    open_example(w)
+    for cue, text in zip(w.doc.cues, ["Biz ekibiz.", "Ekibi bırakamayız.", "Senpai, baskı kayboldu.", "Yoksa kaptan mı?",
+                                      "Haruka, lütfen kaçın!", "Kaçmam."]):
+        cue.target = text
+    w._show_all()
+    assert [i.text() for i in map(w.issues.item, range(w.issues.count()))] == [
+        "5. satır: 'ハルカさん' için '-san' eki yazılmamış"]
+    assert w.b_fix.isEnabled() and "1 satırı" in w.b_fix.text()
+    w.tabs.setCurrentIndex(1)
+    shot(w, "kontrol")
+    Handler.repairs = {"ハルカさん、逃げてください！": "Haruka-san, lütfen kaçın!"}
+    w.fix_issues()
+    wait(lambda: w.worker)
+    assert w.doc.cues[4].target == "Haruka-san, lütfen kaçın!" and w.doc.cues[0].target == "Biz ekibiz."
+    assert w.message.text() == "1 satır düzeltildi." and not w.b_fix.isEnabled()
+    assert len(Handler.systems) == 1 and "Nami-san" in Handler.systems[0]  # tek istek, tüm bölüm değil
+    w.undo()
+    assert w.doc.cues[4].target == "Haruka, lütfen kaçın!"
+
+
+def test_honorifics_can_be_turned_off(app):
+    w = app
+    open_example(w)
+    w.settings.honorifics = False
+    w.run_all()
+    wait(lambda: w.worker)
+    assert {t.source: t.chosen for t in w.terms}["先輩"] == "senpai"  # kapalıyken hitaplar da araştırılır
+    assert any("saygı eklerini (-san, -kun, -sama) yazma" in s for s in Handler.systems)
+    w.doc.cues[4].target = "Haruka, kaç!"
+    w._check()
+    assert not any("-san" in w.issues.item(i).text() for i in range(w.issues.count()))
+    w.settings.honorifics = True  # açılınca önceki 先輩 kararı sözlükten çıkar
+    w._fill_terms()
+    w._check()
+    row = [t.source for t in w.terms].index("先輩")
+    assert w.term_table.item(row, 2).text() == "saygı eki, aynen yazılır" and "5. satır" in w.issues.item(0).text()
+
+
+def test_busy_model_switches_to_spare(app):
+    w = app
+    open_example(w)
+    Handler.busy = {"gemini-3.8-flash"}
+    w.run_all()
+    wait(lambda: w.worker)
+    assert all(c.target for c in w.doc.cues) and not w.boxes
+    assert "Yedek model kullanıldı: gemini-3.6-flash." in w.message.text()

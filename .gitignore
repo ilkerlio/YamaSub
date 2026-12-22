@@ -1,0 +1,14 @@
+__pycache__/
+.venv/
+build/
+dist/
+*.spec
+.pytest_cache/
+.DS_Store
+# telifli içerik yüklenmesin
+*.mkv
+*.mp4
+!ornek/ornek.mp4
+*.tr.srt
+*.tr.ass
+*.altyazi

@@ -1,0 +1,7 @@
+faster-whisper==1.2.1
+av>=14,<17        # faster-whisper 1.2.1, PyAV 19 ile video açamıyor
+PySide6>=6.8,<7
+pysubs2>=1.8,<2
+requests>=2.32
+beautifulsoup4>=4.12
+keyring>=25

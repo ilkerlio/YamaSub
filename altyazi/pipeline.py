@@ -1,0 +1,178 @@
+"""Arayüzden bağımsız iş adımları: dosyadan satır çıkarma, terim araştırma, çeviri."""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+import requests
+
+from . import asr, config, forums, honorifics, media as media_file, sources, subs
+from .config import Settings
+from .glossary import Glossary, series_key
+from .llm import LLM
+from .sources import Media, Post, SourceError
+from .subs import Cancelled, Cue, Document
+from .terms import MANUAL, Term, contains, decide
+from .translate import discover_terms, translate
+
+Progress = Callable[[int, str], None]
+Cancel = Callable[[], bool]
+_forum_memory: dict[tuple, tuple[float, dict]] = {}  # aynı oturumda aynı serinin ikinci bölümü için
+MEMORY_SECONDS = 3600
+
+
+@dataclass
+class Evidence:
+    media: Media | None = None
+    terms: list[Term] = field(default_factory=list)
+    posts: dict[str, int] = field(default_factory=dict)  # kaynak -> yazı sayısı
+    topics: dict[str, list[str]] = field(default_factory=dict)  # site -> okunan konular
+    cost: float = 0.0
+    warnings: list[str] = field(default_factory=list)
+
+
+def hotwords(media: Media | None) -> str:
+    """Karakter adlarını Whisper'a ipucu olarak verir."""
+    names = [native or latin for latin, native in (media.names if media else [])]
+    return " ".join(n for n in names if n)[:200]
+
+
+def find_media(title: str, http=requests) -> tuple[Media | None, str]:
+    if not title:
+        return None, ""
+    try:
+        return sources.anilist_media(title, http), ""
+    except (SourceError, requests.RequestException) as exc:
+        return None, f"AniList: {exc if isinstance(exc, SourceError) else 'bağlantı kurulamadı'}"
+
+
+def open_document(path: Path, settings: Settings, title: str, media: Media | None, progress: Progress,
+                  cancelled: Cancel, embedded: media_file.Track | None = None) -> tuple[Media | None, Document]:
+    """Altyazıyı okur. Videoda önce gömülü altyazıya (istendiyse), yoksa ses tanımaya gider."""
+    if path.suffix.lower() in subs.SUB_EXTS:
+        return media, subs.load(path)
+    if embedded is None and settings.prefer_embedded:
+        found = [t for t in media_file.text_subtitles(media_file.probe(str(path))) if t.language not in ("tr", "tur")]
+        embedded = found[0] if found else None
+    if embedded is not None:
+        progress(10, "Videodaki altyazı okunuyor…")
+        return media, media_file.extract_subtitle(str(path), embedded)
+    if settings.name_hints and not media and settings.use_anilist and title:
+        progress(0, "Karakter adları alınıyor…")
+        media, _ = find_media(title)
+    hints = hotwords(media) if settings.name_hints else ""
+    return media, Document(asr.transcribe(str(path), settings.whisper_model, settings.audio_language, hints,
+                                          progress, cancelled))
+
+
+def x_estimate(settings: Settings, token: str) -> float:
+    """Bir terim araması çalıştırılırsa X'e ödenebilecek en yüksek tutar."""
+    if not (settings.use_x and token):
+        return 0.0
+    n, per = sources.x_plan(settings.max_terms, settings.x_budget_usd, settings.x_price_per_post)
+    return n * per * settings.x_price_per_post
+
+
+def _read_forums(names: list[str], reader, progress: Progress, cancelled: Cancel) -> tuple[dict, list[str]]:
+    key = tuple(names)
+    saved = _forum_memory.get(key)
+    if saved and time.monotonic() - saved[0] < MEMORY_SECONDS:
+        return saved[1], []
+    found, warnings = reader(names, config.topic_cache_path(), progress, cancelled)
+    if found and not warnings:
+        _forum_memory[key] = (time.monotonic(), found)
+    return found, warnings
+
+
+def research(cues: list[Cue], title: str, media: Media | None, imported: list[Post], current: list[Term],
+             settings: Settings, llm: LLM, x_token: str, progress: Progress, cancelled: Cancel,
+             http=requests, forum_reader=forums.read_all, glossary: Glossary | None = None) -> Evidence:
+    """Terimleri bulur, topluluk verisini toplar ve karşılıkları seçer."""
+    ev = Evidence(media=media)
+    english: list[Post] = []
+    if settings.use_anilist and title:
+        progress(3, "AniList okunuyor…")
+        if not ev.media:
+            ev.media, warning = find_media(title, http)
+            if warning:
+                ev.warnings.append(warning)
+        if ev.media:
+            try:
+                english = sources.anilist_posts(ev.media.id, http, cancelled=cancelled)
+            except (SourceError, requests.RequestException):
+                ev.warnings.append("AniList forumu okunamadı.")
+        ev.posts["AniList"] = len(english)
+    turkish: list[Post] = []
+    names = list(dict.fromkeys(([title] if title else []) + (ev.media.titles if ev.media else [])))
+    if settings.use_forums and names:
+        progress(10, "Türkçe forumlar okunuyor (1-2 dakika sürebilir)…")
+        found_posts, warnings = _read_forums(names, forum_reader, lambda p, m: progress(10 + p * 25 // 100, m),
+                                             cancelled)
+        ev.warnings += warnings
+        for site, (topics, posts) in found_posts.items():
+            ev.topics[site], ev.posts[site] = topics, len(posts)
+            turkish += posts
+        if found_posts and not turkish:
+            ev.warnings.append("Türkçe forumlarda bu anime için konu bulunamadı. Adın başka yazımını dene.")
+    if imported:
+        ev.posts["Dosya"] = len(imported)
+
+    # Elle seçilenler her zaman, serinin önceki kararları ise bu bölümde geçiyorsa korunur
+    kept = [t for t in current if t.status == MANUAL]
+    taken = {t.source for t in kept}
+    if glossary:
+        saved = honorifics.active_terms(glossary.terms(series_key(ev.media, title)), settings.honorifics)
+        kept += [t for t in saved
+                 if t.source not in taken and any(contains(c.source, t.source) for c in cues)]
+    progress(38, "Tartışmalı terimler aranıyor…")
+    found = discover_terms(llm, cues, title, turkish + imported + english, settings.max_terms, kept,
+                           settings.honorifics)
+    found = honorifics.active_terms(found, settings.honorifics)
+    ev.terms = kept + found
+
+    x_posts: dict[str, list[Post]] = {}
+    if settings.use_x and x_token and found:
+        count, per = sources.x_plan(len(found), settings.x_budget_usd, settings.x_price_per_post)
+        if count < len(found):
+            ev.warnings.append(f"X bütçesi {len(found)} terimin {count} tanesine yetti.")
+        for i, term in enumerate(found[:count]):
+            if cancelled():
+                raise Cancelled()
+            progress(45 + 50 * i // count, f"X'te aranıyor: {term.source}")
+            try:
+                got = sources.x_search(sources.x_query(term.variants, names[:3]), x_token, per, http)
+            except (SourceError, requests.RequestException) as exc:
+                ev.warnings.append(str(exc) if isinstance(exc, SourceError) else "X'e bağlanılamadı.")
+                break
+            x_posts[term.source] = got
+            ev.cost += len(got) * settings.x_price_per_post
+        ev.posts["X"] = sum(map(len, x_posts.values()))
+
+    for term in ev.terms:
+        decide(term, x_posts.get(term.source, []) + turkish + imported + english, settings.min_mentions)
+    if glossary:
+        glossary.update(series_key(ev.media, title), title, ev.terms)
+    progress(100, "Terimler hazır.")
+    return ev
+
+
+def process_file(path: Path, title: str, settings: Settings, llm: LLM, x_token: str, glossary: Glossary | None,
+                 progress: Progress, cancelled: Cancel, media: Media | None = None) -> tuple[Path, Document, Evidence]:
+    """Bir bölümü baştan sona işler ve Türkçe altyazıyı videonun yanına yazar."""
+    media, doc = open_document(path, settings, title, media, lambda p, m: progress(p * 50 // 100, m), cancelled)
+    if not doc.cues:
+        raise ValueError("Konuşma bulunamadı.")
+    ev = research(doc.cues, title, media, [], [], settings, llm, x_token,
+                  lambda p, m: progress(50 + p * 15 // 100, m), cancelled, glossary=glossary)
+    texts = translate(llm, doc.cues, ev.terms, ev.media, title, lambda p, m: progress(65 + p * 35 // 100, m),
+                      cancelled, extra=settings.extra_prompt,
+                      honorifics=honorifics.build(settings.honorifics, ev.media.names if ev.media else (), ev.terms))
+    for i, text in texts.items():
+        doc.cues[i].target = text
+    ext = path.suffix.lower() if path.suffix.lower() in subs.SUB_EXTS else (".ass" if doc.original else ".srt")
+    out = path.with_name(f"{path.stem}.tr{ext}")
+    subs.save(doc, out, settings.bilingual)
+    return out, doc, ev
