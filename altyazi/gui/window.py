@@ -305,7 +305,8 @@ class MainWindow(QMainWindow):
         if not key and not local:
             QMessageBox.information(self, "API key gerekli", "Araçlar > Ayarlar'dan LLM API key'ini gir.")
             return None
-        return LLM(self.settings.llm_url, self.settings.llm_model, key, fallbacks=self.settings.fallbacks())
+        return LLM(self.settings.llm_url, self.settings.llm_model, key, fallbacks=self.settings.fallbacks(),
+                   batch=self.settings.batch_lines)
 
     def _active_terms(self) -> list[Term]:
         return honorifics.active_terms(self.terms, self.settings.honorifics)
@@ -498,7 +499,9 @@ class MainWindow(QMainWindow):
         self._run(False, True)
 
     def run_all(self):
-        self._run(True, True)
+        # Yarım kalmış çeviriye devam ediliyorsa terimleri yeniden araştırıp istek hakkı harcama
+        done = sum(bool(c.target) for c in self.doc.cues)
+        self._run(not (self.terms and 0 < done < len(self.doc.cues)), True)
 
     def _run(self, with_terms: bool, with_text: bool):
         """Terim araştırma ve/veya çeviri. Çeviri yarıda kalmışsa yalnızca kalan satırlar çevrilir."""
@@ -541,7 +544,10 @@ class MainWindow(QMainWindow):
             self._show_all()
             if with_text:
                 spare = f" Yedek model kullanıldı: {llm.model}." if llm.model != llm.main else ""
-                self.message.setText(f"Çeviri hazır ({tokens} token).{spare} Kontrol sekmesindeki satırlara bak.")
+                self.message.setText(f"Çeviri hazır ({llm.requests} istek, {tokens} token).{spare} "
+                                     "Kontrol sekmesindeki satırlara bak.")
+                if llm.warning:
+                    QMessageBox.information(self, "Çeviri tamam, küçük bir eksik var", llm.warning)
 
         self._start(job, finish, self._partial)
 

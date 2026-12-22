@@ -57,12 +57,12 @@ def test_unknown_spare_is_skipped():
     llm, http, waits, _ = make({"a": 503, "b": 404, "c": 404})
     with pytest.raises(LLMError, match="503") as error:
         llm.json("s", "u")
-    assert models(http)[-5:] == ["a"] * 5 and "Denenen" not in str(error.value)
+    assert models(http)[-5:] == ["a"] * 5 and "Hiçbir model" not in str(error.value)
 
 
 def test_all_busy_names_every_model():
     llm, http, waits, _ = make(dict.fromkeys("abc", 503))
-    with pytest.raises(LLMError, match="Denenen modeller: a, b, c"):
+    with pytest.raises(LLMError, match="• a: sunucu hatası 503\n• b: sunucu hatası 503\n• c"):
         llm.json("s", "u")
     assert models(http) == ["a"] * 2 + ["b"] * 2 + ["c"] * 5
 

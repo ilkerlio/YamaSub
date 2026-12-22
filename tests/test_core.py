@@ -172,7 +172,7 @@ NAKAMA = [Term("仲間", ["nakama"], chosen="nakama")]
 
 def run_translate(handler, cues=CUES, glossary=NAKAMA, **kw):
     http = FakeHTTP(handler)
-    return translate.translate(LLM("u", "m", "k", http), cues, glossary, None, "t", lambda *_: None, **kw), http
+    return translate.translate(LLM("u", "m", "k", http, batch=40), cues, glossary, None, "t", lambda *_: None, **kw), http
 
 
 def test_translate_batches_and_refetches_missing_lines():
@@ -187,7 +187,13 @@ def test_translate_only_selected_lines_with_context():
     out, http = run_translate(translator, cues, only=[1])
     assert list(out) == [1]
     req = json.loads(http.calls[0][2]["json"]["messages"][1]["content"])
-    assert req["previous"] == [{"source": "仲間 a", "text": "eski a"}] and req["next"] == ["仲間 c"]
+    assert req["context"] == [{"id": 0, "source": "仲間 a", "text": "eski a"},
+                              {"id": 2, "source": "仲間 c", "text": "eski c"}]
+
+
+def test_scattered_lines_get_their_own_neighbours():
+    assert translate._context([10, 11, 12], 100) == [4, 5, 6, 7, 8, 9, 13, 14, 15]
+    assert translate._context([0, 50], 52) == [1, 48, 49, 51]
 
 
 def test_finished_batches_survive_a_failure():
@@ -198,7 +204,7 @@ def test_finished_batches_survive_a_failure():
         return translator(url, kw) if len(calls) <= 2 else Reply(400)
     with pytest.raises(LLMError):
         run_translate(handler, on_batch=got.update)
-    assert set(got) == set(range(40))
+    assert set(got) == set(range(80)) - {1}  # 1. satır atlanmıştı, en sonda istenecekti
 
 
 def test_translate_fails_loudly_when_lines_stay_missing():

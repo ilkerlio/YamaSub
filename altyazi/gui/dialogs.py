@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 from .. import config, pipeline, subs
 from ..forums import SITES
 from ..glossary import Glossary
-from ..llm import LLM, LLMError
+from ..llm import LLM, LLMError, QuotaError
 from ..subs import Cancelled
 from .worker import Worker
 
@@ -35,6 +35,10 @@ class SettingsDialog(QDialog):
         self.spares = QLineEdit(settings.fallback_models)
         self.spares.setToolTip("Asıl model yoğunsa (503) veya kotası dolarsa sırayla denenir. Virgülle ayır, "
                                "istemiyorsan boş bırak.")
+        self.batch = QSpinBox(minimum=10, maximum=400, singleStep=10)
+        self.batch.setValue(settings.batch_lines)
+        self.batch.setToolTip("Büyük sayı günlük istek hakkını korur. Kendi bilgisayarında çalışan küçük bir model "
+                              "kullanıyorsan 30-40 yap.")
         self.url = QLineEdit(settings.llm_url)
         self.test = QPushButton("Bağlantıyı dene ve modelleri getir")
         self.test.clicked.connect(self._try_key)
@@ -42,9 +46,11 @@ class SettingsDialog(QDialog):
         self.extra.setPlaceholderText("İsteğe bağlı. Örnek: Onii-chan gibi akrabalık sözlerini de koru. "
                                       "Küfürleri yumuşatma.")
         self.extra.setMaximumHeight(80)
+        self.spares.setCursorPosition(0)  # uzun listenin başı görünsün
         form.addRow("API key", self.key)
         form.addRow("Model", self.model)
         form.addRow("Yedek modeller", self.spares)
+        form.addRow("İstek başına satır", self.batch)
         form.addRow("Adres", self.url)
         form.addRow("", self.test)
         self.honorifics = QCheckBox("Japonca saygı eklerini yaz (Nami-san, Zoro-kun)", checked=settings.honorifics)
@@ -127,6 +133,7 @@ class SettingsDialog(QDialog):
     def store(self):
         s = self.settings
         s.llm_model, s.llm_url = self.model.currentText().strip(), self.url.text().strip()
+        s.batch_lines = self.batch.value()
         s.fallback_models, s.honorifics = self.spares.text().strip(), self.honorifics.isChecked()
         s.extra_prompt = self.extra.toPlainText().strip()
         s.whisper_model, s.audio_language = self.whisper.currentText().strip(), self.lang.currentData()
@@ -256,18 +263,28 @@ class BatchDialog(QDialog):
                 except Cancelled:
                     partial((i, "Durduruldu"))
                     raise
+                except QuotaError as exc:  # sonraki bölümler de aynı duvara çarpar
+                    partial((i, "Yarıda kaldı, Başlat'a basınca kaldığı yerden sürer"))
+                    return ok, str(exc)
                 except Exception as exc:  # bir bölümün hatası diğerlerini durdurmasın
                     partial((i, f"Olmadı: {exc}"))
                     continue
                 ok += 1
-                partial((i, f"Bitti: {out.name} ({len(doc.cues)} satır, {len(ev.terms)} terim)"))
+                partial((i, f"Bitti: {out.name} ({len(doc.cues)} satır, {len(ev.terms)} terim). {llm.warning}".strip()))
             progress(100, "")
-            return ok
+            return ok, ""
+
+        def finish(result):
+            ok, quota = result
+            self._end(f"{ok}/{len(files)} bölüm bitti.")
+            if quota:
+                QMessageBox.warning(self, "İstek hakkı doldu", f"{quota}\n\nBiten bölümler hazır. Yarıda kalan bölüm "
+                                                               "Başlat'a yeniden basınca kaldığı yerden sürer.")
 
         self.worker = Worker(job, self)
         self.worker.progress.connect(lambda p, m: self.bar.setValue(p))
         self.worker.partial.connect(self._status)
-        self.worker.done.connect(lambda n: self._end(f"{n}/{len(files)} bölüm bitti."))
+        self.worker.done.connect(finish)
         self.worker.failed.connect(lambda t: self._end(t or "Durduruldu."))
         for w in (self.b_add, self.b_clear, self.title):
             w.setEnabled(False)

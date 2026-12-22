@@ -246,8 +246,8 @@ def test_batch_and_dialogs(app, tmp_path):
     s.extra.setPlainText("Hitapları koru")
     s.store()
     assert config.load().extra_prompt == "Hitapları koru"
-    assert config.load().honorifics and config.load().fallbacks() == ["gemini-3.6-flash", "gemini-3.5-flash-lite"]
-    assert "Listede olmayan: gemini-3.8-flash, gemini-3.6-flash, gemini-3.5-flash-lite" in w.boxes[-2]
+    assert config.load().honorifics and config.load().fallbacks()[0] == "gemini-3.6-flash"
+    assert "Listede olmayan: gemini-3.8-flash, gemini-3.6-flash, " in w.boxes[-2]
 
 
 def test_report(app, tmp_path, monkeypatch):
@@ -314,3 +314,41 @@ def test_busy_model_switches_to_spare(app):
     wait(lambda: w.worker)
     assert all(c.target for c in w.doc.cues) and not w.boxes
     assert "Yedek model kullanıldı: gemini-3.6-flash." in w.message.text()
+
+
+def test_half_finished_job_resumes_without_new_research(app):
+    """İstek hakkı değerli: yarıda kalan işe devam ederken terimler yeniden araştırılmaz."""
+    w = app
+    open_example(w)
+    w.run_all()
+    wait(lambda: w.worker)
+    assert "3 istek" in w.message.text()  # terimler + çeviri + düzeltme
+    w.doc.cues[3].target = ""
+    Handler.systems.clear()
+    w.run_all()
+    wait(lambda: w.worker)
+    assert w.doc.cues[3].target and not any("terim araştırmacısısın" in s for s in Handler.systems)
+
+
+def test_batch_stops_at_the_quota_and_continues(app, tmp_path):
+    """Hak bitince kalan bölümler denenmez. Başlat'a yeniden basınca kaldığı yerden sürer."""
+    from test_quota import FakeGemini, answer
+    w, files = app, []
+    for n in (1, 2, 3):
+        files.append(tmp_path / f"b{n}.srt")
+        files[-1].write_bytes((EXAMPLES / "ornek.srt").read_bytes())
+    server = FakeGemini({"flash": (99, 20)}, {"flash": 16}, answer=answer)  # 4 istek: 1. bölüm ve 2.'nin terimleri
+    d = dialogs.BatchDialog("Örnek", w.settings, lambda: server.llm("flash"), None, w)
+    d.set_files(files)
+    d.show()
+    d.start_or_stop()
+    wait(lambda: d.worker)
+    states = [d.table.item(i, 1).text() for i in range(3)]
+    assert states[0].startswith("Bitti") and states[1].startswith("Yarıda kaldı") and states[2] == "Bekliyor"
+    assert d.windowTitle() == "Toplu işlem: 1/3 bölüm bitti." and "yenilenme saati" in w.boxes[-1]
+    shot(d, "toplu_kota")
+    server.log["flash"].clear()
+    d.start_or_stop()
+    wait(lambda: d.worker)
+    assert d.windowTitle() == "Toplu işlem: 2/3 bölüm bitti." and (tmp_path / "b3.tr.srt").exists()
+    d.close()

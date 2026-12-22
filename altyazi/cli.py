@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import config, forums, pipeline, subs
 from .glossary import Glossary
-from .llm import LLM
+from .llm import LLM, QuotaError
 
 
 def _forum(title: str) -> int:
@@ -30,7 +30,7 @@ def _translate(files: list[str], title: str, use_x: bool, force: bool) -> int:
     settings = config.load()
     settings.use_x = settings.use_x and use_x
     llm = LLM(settings.llm_url, settings.llm_model, config.get_secret("llm_key"),
-              fallbacks=settings.fallbacks())
+              fallbacks=settings.fallbacks(), batch=settings.batch_lines)
     llm.on_wait = lambda text: print(f"  {text}")
     glossary, failed = Glossary(config.glossary_path()), 0
     for name in files:
@@ -53,12 +53,18 @@ def _translate(files: list[str], title: str, use_x: bool, force: bool) -> int:
         try:
             out, doc, ev = pipeline.process_file(path, title, settings, llm, config.get_secret("x_token"), glossary,
                                                  show, lambda: False)
+        except QuotaError as exc:  # sonraki bölümler de aynı duvara çarpar
+            failed += 1
+            print(f"  YARIDA KALDI, aynı komut kaldığı yerden sürdürür.\n{exc}")
+            break
         except Exception as exc:  # bir bölümün hatası diğerlerini durdurmasın
             failed += 1
             print(f"  HATA: {exc}")
             continue
         print(f"  yazıldı: {out.name} ({len(doc.cues)} satır, {len(ev.terms)} terim)")
-    print(f"LLM token: {llm.tokens}")
+        if llm.warning:
+            print(f"  not: {llm.warning}")
+    print(f"LLM: {llm.requests} istek, {llm.tokens} token")
     return 1 if failed else 0
 
 

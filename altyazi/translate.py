@@ -7,13 +7,13 @@ from dataclasses import replace
 from typing import Callable
 
 from .honorifics import NO_HONORIFICS, REPAIR_RULES, Honorifics
-from .llm import LLM, LLMError
+from .llm import LLM, BadAnswer, LLMError
 from .quality import CPS_MAX, line_issues, wrap
 from .sources import Media, Post
 from .subs import Cancelled, Cue
 from .terms import Term, contains
 
-BATCH = 40
+MIN_BATCH = 20  # yanıt bozuk gelirse parça en fazla bu kadar küçültülür
 CONTEXT = 6  # önceki satırlar
 LOOKAHEAD = 3  # sonraki satırlar
 
@@ -39,7 +39,8 @@ Kurallar:
 - Kaynak ses tanımadan gelmiş olabilir. Bağlamdan açıkça belli olan yazım hatalarını düzelt,
   emin değilsen uydurma.
 - "max" o satırın ekranda okunabileceği en fazla karakter sayısıdır, mümkünse aşma.
-- "previous" ve "next" yalnızca bağlamdır, onları çevirme.[[saygı]]
+- "context" çevredeki satırlardır, "text" varsa önceki çevirisidir. Yalnızca bağlam içindir, onları çevirme.
+  "id" sırası konuşma sırasıdır.[[saygı]]
 Yalnızca şu JSON'u döndür: {"lines":[{"id":0,"text":"..."}]}"""
 
 REPAIR = """Sen altyazı editörüsün. Her satırdaki "problems" listesini gider, anlamı değiştirme.
@@ -65,7 +66,7 @@ def discover_terms(llm: LLM, cues: list[Cue], title: str, forum: list[Post], lim
     script = "\n".join(dict.fromkeys(c.source.replace("\n", " ") for c in cues))[:60000]
     data = llm.json(system, json.dumps(
         {"anime": title, "max_terms": limit, "known": [t.source for t in known], "subtitle": script,
-         "forum_excerpts": excerpt(forum)}, ensure_ascii=False))
+         "forum_excerpts": excerpt(forum)}, ensure_ascii=False), tries=2)
     taken = {t.source for t in known}
     terms: list[Term] = []
     for raw in data.get("terms") or []:
@@ -114,14 +115,30 @@ def _lines(data: dict, wanted: set[int]) -> dict[int, str]:
     return out
 
 
+def _chunks(ids: list[int], size: int) -> list[list[int]]:
+    return [ids[i:i + size] for i in range(0, len(ids), size)]
+
+
+def _context(ids: list[int], total: int) -> list[int]:
+    """Çevrilecek satırların çevresi. Satırlar dağınıksa her birinin yakın komşuları alınır."""
+    wanted = set(ids)
+    scattered = ids[-1] - ids[0] >= len(ids)
+    before, after = (2, 1) if scattered else (CONTEXT, LOOKAHEAD)
+    edges = [i for i in ids if i - 1 not in wanted or i + 1 not in wanted]
+    near = {n for i in edges for n in range(i - before, i + after + 1)} - wanted
+    return sorted(n for n in near if 0 <= n < total)
+
+
 def translate(llm: LLM, cues: list[Cue], terms: list[Term], media: Media | None, title: str,
               progress: Callable[[int, str], None], cancelled: Callable[[], bool] = lambda: False,
               only: list[int] | None = None, on_batch: Callable[[dict[int, str]], None] = lambda lines: None,
-              extra: str = "", fix: bool = True, honorifics: Honorifics | None = None) -> dict[int, str]:
+              extra: str = "", fix: bool = True, honorifics: Honorifics | None = None,
+              earlier: dict[int, str] | None = None) -> dict[int, str]:
     """Satırları çevirir, {satır: çeviri} döner. cues üzerinde değişiklik yapmaz.
 
-    only: yalnızca bu satırlar. on_batch: her parça bitince çağrılır, böylece iş yarıda
-    kalsa bile biten satırlar kaybolmaz. honorifics: None ise saygı ekleri yazılmaz.
+    only: yalnızca bu satırlar. on_batch: her yanıtta çağrılır, böylece iş yarıda kalsa
+    bile gelen satırlar kaybolmaz. honorifics: None ise saygı ekleri yazılmaz.
+    earlier: yarıda kalan denemede gelmiş, düzeltme turunu bekleyen satırlar.
     """
     todo = list(range(len(cues))) if only is None else sorted(only)
     text = {i: c.target for i, c in enumerate(cues)}  # bağlam için var olan çeviriler
@@ -135,33 +152,42 @@ def translate(llm: LLM, cues: list[Cue], terms: list[Term], media: Media | None,
         found = [f"-{romaji}" for _, romaji in honorifics.find(cues[i].source)] if honorifics else []
         return {"id": i, "text": cues[i].source, "max": _limit(cues[i]), **({"honorifics": found} if found else {})}
 
-    for start in range(0, len(todo), BATCH):
-        batch = ids = todo[start:start + BATCH]
-        done: dict[int, str] = {}
-        for _ in range(3):  # eksik gelen satırlar yeniden istenir
-            if cancelled():
-                raise Cancelled()
-            before = range(max(0, ids[0] - CONTEXT), ids[0])
-            after = range(ids[-1] + 1, min(len(cues), ids[-1] + 1 + LOOKAHEAD))
-            data = llm.json(system, json.dumps({
-                "anime": title, "names": names, "glossary": _glossary([cues[i] for i in ids], terms),
-                "previous": [{"source": cues[i].source, "text": out.get(i) or done.get(i) or text[i]} for i in before],
-                "lines": [line(i) for i in ids],
-                "next": [cues[i].source for i in after],
-            }, ensure_ascii=False))
-            done.update({i: wrap(v) for i, v in _lines(data, set(ids)).items()})
-            ids = [i for i in ids if i not in done]
-            if not ids:
-                break
-        out.update(done)
-        on_batch(done)
-        if ids:
-            raise LLMError(f"{len(ids)} satır üç denemede de çevrilemedi (ilk satır: {ids[0] + 1}).")
-        count = start + len(batch)
-        progress(share * count // len(todo), f"Çevriliyor: {count}/{len(todo)} satır")
+    queue, left, stuck = _chunks(todo, llm.batch), [], 0
+    while queue or left:
+        if cancelled():
+            raise Cancelled()
+        if not queue:  # atlanan satırlar en sonda birlikte istenir, her parça için ayrı istek harcanmaz
+            queue, left = _chunks(left, llm.batch), []
+        ids = queue.pop(0)
+        progress(share * len(out) // len(todo), f"Çevriliyor: {len(out)}/{len(todo)} satır, yanıt bekleniyor…")
+        request = json.dumps({
+            "anime": title, "names": names, "glossary": _glossary([cues[i] for i in ids], terms),
+            "context": [{"id": i, "source": cues[i].source, **({"text": t} if (t := out.get(i) or text[i]) else {})}
+                        for i in _context(ids, len(cues))],
+            "lines": [line(i) for i in ids],
+        }, ensure_ascii=False)
+        try:
+            new = {i: wrap(v) for i, v in _lines(llm.json(system, request), set(ids)).items()}
+        except BadAnswer:
+            new = {}
+            if len(ids) > MIN_BATCH:  # yanıt yarıda kesilmiş olmalı, kalanı daha küçük parçalarla sürdür
+                size = max(MIN_BATCH, len(ids) // 2)
+                queue = _chunks(ids + [i for part in queue for i in part], size)
+                continue
+        out.update(new)
+        on_batch(new)
+        stuck = stuck + 1 if len(new) < max(1, len(ids) // 10) else 0  # neredeyse hiç ilerlemeyen yanıt
+        left += [i for i in ids if i not in out]
+        if left and stuck == 3:
+            raise LLMError(f"LLM üst üste üç kez eksik yanıt verdi, {len(todo) - len(out)} satır çevrilemedi.")
+        progress(share * len(out) // len(todo), f"Çevriliyor: {len(out)}/{len(todo)} satır")
     if fix:
-        out.update(repair(llm, cues, out, terms, lambda p, m: progress(share + p * (100 - share) // 100, m), cancelled,
-                          media, on_batch, honorifics))
+        try:
+            out.update(repair(llm, cues, {**(earlier or {}), **out}, terms,
+                              lambda p, m: progress(share + p * (100 - share) // 100, m),
+                              cancelled, media, on_batch, honorifics))
+        except LLMError as exc:  # çeviri tamam, son rötuş yapılamadı diye iş başarısız sayılmasın
+            llm.warning = f"Düzeltme turu yapılamadı: {exc}"
     return out
 
 
@@ -179,15 +205,18 @@ def repair(llm: LLM, cues: list[Cue], texts: dict[int, str], terms: list[Term],
     bad = {i: p for i, t in texts.items() if (p := problems(i, t))}
     ids, fixed = list(bad), {}
     system = REPAIR.replace("[[saygı]]", REPAIR_RULES if honorifics else "")
-    for start in range(0, len(ids), BATCH):
+    for n, part in enumerate(parts := _chunks(ids, llm.batch)):
         if cancelled():
             raise Cancelled()
-        part = ids[start:start + BATCH]
-        progress(100 * start // len(ids), f"Düzeltiliyor: {len(ids)} satır")
-        data = llm.json(system, json.dumps({
+        progress(100 * n // len(parts), f"Düzeltiliyor: {len(ids)} satır")
+        request = json.dumps({
             "names": _names(media), "glossary": _glossary([cues[i] for i in part], terms),
             "lines": [{"id": i, "source": cues[i].source, "text": texts[i], "problems": bad[i], "max": _limit(cues[i])}
-                      for i in part]}, ensure_ascii=False))
+                      for i in part]}, ensure_ascii=False)
+        try:
+            data = llm.json(system, request)
+        except BadAnswer:
+            continue  # bu parça olduğu gibi kalır, sorunlu satırlar Kontrol sekmesinde görünür
         better = {i: text for i, value in _lines(data, set(part)).items()
                   if len(problems(i, text := wrap(value))) < len(bad[i])}
         fixed.update(better)

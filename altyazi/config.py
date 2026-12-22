@@ -11,13 +11,17 @@ SERVICE = "AltyaziAsistani"
 # Kasadaki ad -> kasa yoksa bakılacak ortam değişkeni
 SECRETS = {"llm_key": "LLM_API_KEY", "x_token": "X_BEARER_TOKEN"}
 _session: dict[str, str] = {}
+# Ücretsiz katmanda her modelin günlük hakkı ayrıdır. Önce kaliteli ama hakkı az olanlar, sonda hakkı bol olanlar.
+DEFAULT_FALLBACKS = "gemini-3.6-flash, gemini-4-hydrogen, gemini-3.5-flash-lite, gemini-3.1-flash-lite"
+_OLD_FALLBACKS = "gemini-3.6-flash, gemini-3.5-flash-lite"  # 1.1.0'ın varsayılanı
 
 
 @dataclass
 class Settings:
     llm_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
     llm_model: str = "gemini-3.8-flash"
-    fallback_models: str = "gemini-3.6-flash, gemini-3.5-flash-lite"  # asıl model yanıt vermezse sırayla denenir
+    fallback_models: str = DEFAULT_FALLBACKS  # asıl model yanıt vermezse sırayla denenir
+    batch_lines: int = 120  # bir istekte gönderilecek altyazı satırı
     honorifics: bool = True  # Japonca saygı eklerini olduğu gibi yaz: Nami-san
     whisper_model: str = "large-v3-turbo"
     audio_language: str = "ja"
@@ -59,6 +63,8 @@ def load() -> Settings:
         raw = json.loads(config_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return Settings()
+    if raw.get("fallback_models") == _OLD_FALLBACKS:
+        raw["fallback_models"] = DEFAULT_FALLBACKS
     known = {f.name for f in fields(Settings)}
     return Settings(**{k: v for k, v in raw.items() if k in known})
 

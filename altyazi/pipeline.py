@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import time
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
 import requests
 
-from . import asr, config, forums, honorifics, media as media_file, sources, subs
+from . import asr, config, forums, honorifics, media as media_file, project, sources, subs
 from .config import Settings
 from .glossary import Glossary, series_key
 from .llm import LLM
@@ -159,20 +160,51 @@ def research(cues: list[Cue], title: str, media: Media | None, imported: list[Po
     return ev
 
 
+def _draft(path: Path) -> project.Project | None:
+    try:
+        return project.load(path)
+    except (OSError, ValueError):
+        return None
+
+
 def process_file(path: Path, title: str, settings: Settings, llm: LLM, x_token: str, glossary: Glossary | None,
                  progress: Progress, cancelled: Cancel, media: Media | None = None) -> tuple[Path, Document, Evidence]:
-    """Bir bölümü baştan sona işler ve Türkçe altyazıyı videonun yanına yazar."""
-    media, doc = open_document(path, settings, title, media, lambda p, m: progress(p * 50 // 100, m), cancelled)
+    """Bir bölümü baştan sona işler ve Türkçe altyazıyı videonun yanına yazar.
+
+    İş yarıda kalırsa (kota, bağlantı, durdurma) ses tanıma sonucu ve gelen satırlar "ad.yarim.altyazi"
+    dosyasında saklanır. Sonraki deneme oradan sürer.
+    """
+    draft = path.with_name(f"{path.stem}.yarim{project.EXT}")
+    ev = Evidence(media=media)
+    if saved := _draft(draft):
+        doc = saved.doc
+        if saved.title == title:
+            ev = Evidence(terms=saved.terms, media=saved.media or media)
+    else:
+        media, doc = open_document(path, settings, title, media, lambda p, m: progress(p * 50 // 100, m), cancelled)
+        ev.media = media
     if not doc.cues:
         raise ValueError("Konuşma bulunamadı.")
-    ev = research(doc.cues, title, media, [], [], settings, llm, x_token,
-                  lambda p, m: progress(50 + p * 15 // 100, m), cancelled, glossary=glossary)
-    texts = translate(llm, doc.cues, ev.terms, ev.media, title, lambda p, m: progress(65 + p * 35 // 100, m),
-                      cancelled, extra=settings.extra_prompt,
-                      honorifics=honorifics.build(settings.honorifics, ev.media.names if ev.media else (), ev.terms))
-    for i, text in texts.items():
-        doc.cues[i].target = text
+
+    def keep(lines: dict[int, str]) -> None:
+        for i, text in lines.items():
+            doc.cues[i].target = text
+
+    try:
+        if not ev.terms:
+            ev = research(doc.cues, title, ev.media, [], [], settings, llm, x_token,
+                          lambda p, m: progress(50 + p * 15 // 100, m), cancelled, glossary=glossary)
+        earlier = {i: c.target for i, c in enumerate(doc.cues) if c.target}
+        translate(llm, doc.cues, ev.terms, ev.media, title, lambda p, m: progress(65 + p * 35 // 100, m), cancelled,
+                  only=[i for i in range(len(doc.cues)) if i not in earlier], earlier=earlier, on_batch=keep,
+                  extra=settings.extra_prompt,
+                  honorifics=honorifics.build(settings.honorifics, ev.media.names if ev.media else (), ev.terms))
+    except BaseException:  # Ctrl+C dahil
+        with suppress(OSError):
+            project.save(project.Project(doc, ev.terms, title, ev.media, str(path)), draft)
+        raise
     ext = path.suffix.lower() if path.suffix.lower() in subs.SUB_EXTS else (".ass" if doc.original else ".srt")
     out = path.with_name(f"{path.stem}.tr{ext}")
     subs.save(doc, out, settings.bilingual)
+    draft.unlink(missing_ok=True)
     return out, doc, ev

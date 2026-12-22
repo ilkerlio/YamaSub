@@ -12,7 +12,7 @@ ve X'te gerçekte ne kullandığını sayarak seçer.
 - **Terim araştırma:** DonanımHaber, Kayıp Rıhtım, Techolay, AniList ve isteğe bağlı X verisi.
 - **Çeviri:** Sözlüğe bağlı LLM çevirisi, ardından hatalı satırlar için otomatik düzeltme turu.
 - **Saygı ekleri:** ナミさん altyazıda "Nami-san" olarak kalır. Kod her satırı denetler, eksik eki tamamlatır.
-- **Yedek model:** Asıl LLM yoğunsa (503) veya kotası dolarsa sıradaki modele kendiliğinden geçer.
+- **Ücretsiz katmana uygun:** Bir bölüm 5-6 LLM isteği harcar. Model yoğunsa veya günlük hakkı bittiyse yedeğe geçer.
 - **Kontrol:** Eksik terim veya saygı eki, okuma hızı, uzun satır ve çevrilmemiş metin uyarıları.
 - **Oynatıcı:** Altyazıyı videonun üstünde gösterir, çalan satırı takip eder.
 - **Seri hafızası:** Bir bölümde verilen terim kararı sonraki bölümlerde korunur.
@@ -49,6 +49,19 @@ bazı paketler henüz yok.
 
 **Araçlar > Ayarlar**'dan bir LLM API key'i gir (Gemini, OpenAI uyumlu servisler veya yerelde Ollama).
 Anahtarlar Anahtar Zinciri'nde ya da Windows Kimlik Bilgisi Yöneticisi'nde saklanır.
+
+### Ücretsiz Gemini ile
+
+Ücretsiz katmanda günlük istek sayısı modele göre değişir. Aralık 2026'da geliştiricilerin bildirdiği sınırlar:
+Flash modelleri günde 20, Flash-Lite modelleri günde 500 istek. Kendi sınırlarını AI Studio'da görebilirsin
+([Google'ın açıklaması](https://ai.google.dev/gemini-api/docs/rate-limits)).
+
+350 satırlık bir bölüm 5-6 istek harcar. Bir modelin hakkı bitince program beklemeden sıradaki yedeğe geçer,
+hepsi biterse hakların ne zaman yenileneceğini söyler.
+
+Yarıda kalan iş kaybolmaz. Ana pencerede projeyi kaydedip sonra **Çevir** ile sürdürebilirsin. Toplu işlem ve
+komut satırı ise ses tanıma sonucunu ve gelen satırları videonun yanındaki `ad.yarim.altyazi` dosyasında saklar,
+yeniden başlatınca oradan devam eder. Bölümü sıfırdan işlemek için bu dosyayı sil.
 
 ## Kullanım
 
