@@ -10,13 +10,13 @@ from typing import Callable
 
 import requests
 
-from . import asr, config, forums, honorifics, media as media_file, project, sources, subs
+from . import asr, config, forums, honorifics, media as media_file, oldsubs, project, sources, subs
 from .config import Settings
 from .glossary import Glossary, series_key
 from .llm import LLM
 from .sources import Media, Post, SourceError
 from .subs import Cancelled, Cue, Document
-from .terms import MANUAL, Term, contains, decide
+from .terms import MANUAL, OldText, Term, contains, decide
 from .translate import discover_terms, translate
 
 Progress = Callable[[int, str], None]
@@ -31,6 +31,7 @@ class Evidence:
     terms: list[Term] = field(default_factory=list)
     posts: dict[str, int] = field(default_factory=dict)  # kaynak -> yazı sayısı
     topics: dict[str, list[str]] = field(default_factory=dict)  # site -> okunan konular
+    old: dict[str, int] = field(default_factory=dict)  # eski çevirinin çevirmeni -> satır sayısı
     cost: float = 0.0
     warnings: list[str] = field(default_factory=list)
 
@@ -90,7 +91,8 @@ def _read_forums(names: list[str], reader, progress: Progress, cancelled: Cancel
 
 def research(cues: list[Cue], title: str, media: Media | None, imported: list[Post], current: list[Term],
              settings: Settings, llm: LLM, x_token: str, progress: Progress, cancelled: Cancel,
-             http=requests, forum_reader=forums.read_all, glossary: Glossary | None = None) -> Evidence:
+             http=requests, forum_reader=forums.read_all, glossary: Glossary | None = None,
+             library: oldsubs.Library | None = None, anisub_token: str = "") -> Evidence:
     """Terimleri bulur, topluluk verisini toplar ve karşılıkları seçer."""
     ev = Evidence(media=media)
     english: list[Post] = []
@@ -120,6 +122,15 @@ def research(cues: list[Cue], title: str, media: Media | None, imported: list[Po
             ev.warnings.append("Türkçe forumlarda bu anime için konu bulunamadı. Adın başka yazımını dene.")
     if imported:
         ev.posts["Dosya"] = len(imported)
+    old: list[oldsubs.OldSub] = []
+    if settings.use_old_subs:
+        keys = [series_key(ev.media, title), series_key(None, title)]
+        old, warnings = oldsubs.collect(library, keys, names, ev.media, anisub_token,
+                                        lambda p, m: progress(35 + p * 3 // 100, m), cancelled, http)
+        ev.warnings += warnings
+        for sub in old:
+            ev.old[sub.translator] = ev.old.get(sub.translator, 0) + len(sub.lines)
+    old_text = OldText(old)
 
     # Elle seçilenler her zaman, serinin önceki kararları ise bu bölümde geçiyorsa korunur
     kept = [t for t in current if t.status == MANUAL]
@@ -130,7 +141,7 @@ def research(cues: list[Cue], title: str, media: Media | None, imported: list[Po
                  if t.source not in taken and any(contains(c.source, t.source) for c in cues)]
     progress(38, "Tartışmalı terimler aranıyor…")
     found = discover_terms(llm, cues, title, turkish + imported + english, settings.max_terms, kept,
-                           settings.honorifics)
+                           settings.honorifics, oldsubs.phrases(old, [n for n, _ in ev.media.names] if ev.media else []))
     found = honorifics.active_terms(found, settings.honorifics)
     ev.terms = kept + found
 
@@ -153,7 +164,8 @@ def research(cues: list[Cue], title: str, media: Media | None, imported: list[Po
         ev.posts["X"] = sum(map(len, x_posts.values()))
 
     for term in ev.terms:
-        decide(term, x_posts.get(term.source, []) + turkish + imported + english, settings.min_mentions)
+        decide(term, x_posts.get(term.source, []) + turkish + imported + english, settings.min_mentions,
+               old_text)
     if glossary:
         glossary.update(series_key(ev.media, title), title, ev.terms)
     progress(100, "Terimler hazır.")
@@ -168,7 +180,8 @@ def _draft(path: Path) -> project.Project | None:
 
 
 def process_file(path: Path, title: str, settings: Settings, llm: LLM, x_token: str, glossary: Glossary | None,
-                 progress: Progress, cancelled: Cancel, media: Media | None = None) -> tuple[Path, Document, Evidence]:
+                 progress: Progress, cancelled: Cancel, media: Media | None = None,
+                 library: oldsubs.Library | None = None, anisub_token: str = "") -> tuple[Path, Document, Evidence]:
     """Bir bölümü baştan sona işler ve Türkçe altyazıyı videonun yanına yazar.
 
     İş yarıda kalırsa (kota, bağlantı, durdurma) ses tanıma sonucu ve gelen satırlar "ad.yarim.altyazi"
@@ -193,7 +206,8 @@ def process_file(path: Path, title: str, settings: Settings, llm: LLM, x_token: 
     try:
         if not ev.terms:
             ev = research(doc.cues, title, ev.media, [], [], settings, llm, x_token,
-                          lambda p, m: progress(50 + p * 15 // 100, m), cancelled, glossary=glossary)
+                          lambda p, m: progress(50 + p * 15 // 100, m), cancelled, glossary=glossary,
+                          library=library, anisub_token=anisub_token)
         earlier = {i: c.target for i, c in enumerate(doc.cues) if c.target}
         translate(llm, doc.cues, ev.terms, ev.media, title, lambda p, m: progress(65 + p * 35 // 100, m), cancelled,
                   only=[i for i in range(len(doc.cues)) if i not in earlier], earlier=earlier, on_batch=keep,
@@ -203,8 +217,8 @@ def process_file(path: Path, title: str, settings: Settings, llm: LLM, x_token: 
         with suppress(OSError):
             project.save(project.Project(doc, ev.terms, title, ev.media, str(path)), draft)
         raise
-    ext = path.suffix.lower() if path.suffix.lower() in subs.SUB_EXTS else (".ass" if doc.original else ".srt")
+    ext = path.suffix.lower() if path.suffix.lower() in subs.SUB_EXTS else f".{settings.subtitle_format}"
     out = path.with_name(f"{path.stem}.tr{ext}")
-    subs.save(doc, out, settings.bilingual)
+    subs.save(doc, out, settings.bilingual, settings.look())
     draft.unlink(missing_ok=True)
     return out, doc, ev

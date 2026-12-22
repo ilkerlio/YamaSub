@@ -10,7 +10,7 @@ if errorlevel 1 (
   copy /y requirements.txt .venv\kuruldu.txt >nul
 )
 .venv\Scripts\python -m pip install pyinstaller || (pause & exit /b 1)
-.venv\Scripts\pyinstaller --noconfirm --windowed --name AltyaziAsistani --collect-data faster_whisper --collect-submodules keyring.backends --copy-metadata keyring main.py || (pause & exit /b 1)
+.venv\Scripts\pyinstaller --noconfirm --windowed --name AltyaziAsistani --collect-data faster_whisper --add-data altyazi/fontlar:altyazi/fontlar --add-data altyazi/modeller:altyazi/modeller --collect-all imageio_ffmpeg --collect-submodules keyring.backends --copy-metadata keyring main.py || (pause & exit /b 1)
 echo.
 echo Hazir: dist\AltyaziAsistani\AltyaziAsistani.exe
 pause

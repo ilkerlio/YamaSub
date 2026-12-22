@@ -12,7 +12,7 @@ from pathlib import Path
 from .sources import Media
 from .terms import MANUAL, WEAK, Term, fold
 
-_FIELDS = ("source", "variants", "suggested", "note", "common", "chosen", "status", "counts", "foreign")
+_FIELDS = ("source", "variants", "suggested", "note", "common", "chosen", "status", "counts", "foreign", "old")
 
 
 def term_to_dict(term: Term) -> dict:
@@ -72,10 +72,11 @@ class Glossary:
 def export_csv(terms: list[Term], path: str | Path) -> None:
     with open(path, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f)
-        w.writerow(["terim", "karşılık", "durum", "sayılar", "not"])
+        w.writerow(["terim", "karşılık", "durum", "sayılar", "eski çeviriler", "not"])
         for t in terms:
-            counts = ", ".join(f"{v}: {n}" for v, n in sorted(t.counts.items(), key=lambda x: -x[1]))
-            w.writerow([t.source, t.chosen, t.status, counts, t.note])
+            counts, old = (", ".join(f"{v}: {n}" for v, n in sorted(c.items(), key=lambda x: -x[1]))
+                           for c in (t.counts, t.old))
+            w.writerow([t.source, t.chosen, t.status, counts, old, t.note])
 
 
 def import_csv(path: str | Path) -> list[Term]:

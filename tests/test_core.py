@@ -123,7 +123,7 @@ def test_llm_retries_then_succeeds_and_reports_errors():
     waits = []
     http = FakeHTTP([Reply(429), Reply(503), chat({"a": 1})])
     assert LLM("http://x/", "m", "k", http, waits.append).json("s", "u") == {"a": 1}
-    assert sum(waits) == 4 + 16  # beklerken her saniye durdurma isteğine bakar
+    assert 30 < sum(waits) < 50  # beklerken her saniye durdurma isteğine bakar
     with pytest.raises(LLMError, match="API key"):
         LLM("http://x", "m", "gizli", FakeHTTP([Reply(401)])).json("s", "u")
 
@@ -135,7 +135,7 @@ def test_llm_wait_can_be_cancelled_and_respects_retry_after():
     llm.cancelled = lambda: len(notes) > 0
     with pytest.raises(subs.Cancelled):
         llm.json("s", "u")
-    assert "90 sn" in notes[0]
+    assert "sn sonra yeniden denenecek" in notes[0]
 
 
 def test_llm_without_json_mode_support():

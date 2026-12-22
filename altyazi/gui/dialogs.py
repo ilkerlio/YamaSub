@@ -5,18 +5,31 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QFontDatabase, QLinearGradient, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSpinBox, QTableWidget,
     QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
-from .. import config, pipeline, subs
+from .. import config, oldsubs, pipeline, subs, video
 from ..forums import SITES
 from ..glossary import Glossary
 from ..llm import LLM, LLMError, QuotaError
+from ..sources import SourceError
+from ..style import BUNDLED, Look
 from ..subs import Cancelled
+from . import caption
 from .worker import Worker
+
+
+def _page(form: QFormLayout) -> QWidget:
+    """Sekme sayfası. Boş yer satırların arasına dağılmasın, altta kalsın."""
+    page = QWidget()
+    box = QVBoxLayout(page)
+    box.addLayout(form)
+    box.addStretch()
+    return page
 
 
 class SettingsDialog(QDialog):
@@ -27,8 +40,7 @@ class SettingsDialog(QDialog):
         self.settings = settings
         tabs = QTabWidget()
 
-        llm = QWidget()
-        form = QFormLayout(llm)
+        form = QFormLayout()
         self.key = QLineEdit(config.get_secret("llm_key"), echoMode=QLineEdit.Password)
         self.model = QComboBox(editable=True)
         self.model.setCurrentText(settings.llm_model)
@@ -56,10 +68,18 @@ class SettingsDialog(QDialog):
         self.honorifics = QCheckBox("Japonca saygı eklerini yaz (Nami-san, Zoro-kun)", checked=settings.honorifics)
         form.addRow("Çeviri", self.honorifics)
         form.addRow("Ek istek", self.extra)
-        tabs.addTab(llm, "LLM")
+        note = QLabel("İkinci servis (isteğe bağlı): Google'ın bütün modelleri tıkanırsa kullanılır. OpenAI uyumlu "
+                      "her servis olur, örneğin ücretsiz modelleri olan OpenRouter.", wordWrap=True)
+        self.backup_url = QLineEdit(settings.backup_url, placeholderText="https://openrouter.ai/api/v1")
+        self.backup_model = QLineEdit(settings.backup_model, placeholderText="google/gemma-4-31b-it:free")
+        self.backup_key = QLineEdit(config.get_secret("backup_key"), echoMode=QLineEdit.Password)
+        form.addRow(note)
+        form.addRow("İkinci adres", self.backup_url)
+        form.addRow("İkinci model", self.backup_model)
+        form.addRow("İkinci API key", self.backup_key)
+        tabs.addTab(_page(form), "LLM")
 
-        speech = QWidget()
-        form = QFormLayout(speech)
+        form = QFormLayout()
         self.whisper = QComboBox(editable=True)
         self.whisper.addItems(["large-v3-turbo", "large-v3", "medium", "small", "base", "tiny"])
         self.whisper.setCurrentText(settings.whisper_model)
@@ -81,10 +101,9 @@ class SettingsDialog(QDialog):
         form.addRow(self.hints)
         form.addRow(self.embedded)
         form.addRow(self.bilingual)
-        tabs.addTab(speech, "Ses ve dosya")
+        tabs.addTab(_page(form), "Ses ve dosya")
 
-        data = QWidget()
-        form = QFormLayout(data)
+        form = QFormLayout()
         self.use_forums = QCheckBox("Türkçe forumları oku (" + ", ".join(s.name for s in SITES) + ")",
                                     checked=settings.use_forums)
         self.use_anilist = QCheckBox("AniList'i kullan (karakter adları, İngilizce forum)",
@@ -97,6 +116,19 @@ class SettingsDialog(QDialog):
         self.max_terms.setValue(settings.max_terms)
         self.min_mentions = QSpinBox(minimum=1, maximum=100)
         self.min_mentions.setValue(settings.min_mentions)
+        self.use_old = QCheckBox("Eski Türkçe çevirilerdeki kullanımı da say", checked=settings.use_old_subs)
+        self.anisub = QLineEdit(config.get_secret("anisub_token"), echoMode=QLineEdit.Password)
+        self.b_anisub = QPushButton("Dene")
+        self.b_anisub.clicked.connect(self._try_anisub)
+        row = QHBoxLayout()
+        row.addWidget(self.anisub, 1)
+        row.addWidget(self.b_anisub)
+        old_note = QLabel(f'AniSub hesabı ücretsiz. Token\'ı <a href="{oldsubs.TOKEN_PAGE}">Ayarlar &gt; API '
+                          'Tokenları</a> sayfasından al. Elindeki dosyaları Terimler menüsünden de ekleyebilirsin.',
+                          wordWrap=True, openExternalLinks=True)
+        form.addRow(self.use_old)
+        form.addRow("AniSub token", row)
+        form.addRow("", old_note)
         form.addRow(self.use_forums)
         form.addRow(self.use_anilist)
         form.addRow(self.use_x)
@@ -104,7 +136,8 @@ class SettingsDialog(QDialog):
         form.addRow("X, bölüm başına en fazla", self.budget)
         form.addRow("En fazla yeni terim", self.max_terms)
         form.addRow("Karar için en az Türkçe kullanım", self.min_mentions)
-        tabs.addTab(data, "Topluluk verisi")
+        tabs.addTab(_page(form), "Topluluk verisi")
+        tabs.addTab(self._look_tab(settings), "Görünüm")
 
         box = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         box.button(QDialogButtonBox.Save).setText("Kaydet")
@@ -114,6 +147,71 @@ class SettingsDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(tabs)
         layout.addWidget(box)
+
+    def _look_tab(self, settings: config.Settings) -> QWidget:
+        form = QFormLayout()
+        self.font_name = QComboBox(editable=True)
+        self.font_name.addItems([*BUNDLED, *QFontDatabase.families()])
+
+        def spin(low, high, step=0.5):
+            return QDoubleSpinBox(minimum=low, maximum=high, singleStep=step, decimals=1)
+        self.font_size = QSpinBox(minimum=20, maximum=160)
+        self.spacing, self.outline, self.blur = spin(0, 20), spin(0, 12), spin(0, 20)
+        self.margin = QSpinBox(minimum=0, maximum=500, singleStep=4)
+        self.format = QComboBox()
+        self.format.addItem(".ass (font ve boyut dosyada saklanır)", "ass")
+        self.format.addItem(".srt (görünümü oynatıcı belirler)", "srt")
+        self.format.setCurrentIndex(max(0, self.format.findData(settings.subtitle_format)))
+        reset = QPushButton("Varsayılana dön")
+        reset.clicked.connect(lambda: self._set_look(Look()))
+        self.sample = QLabel(alignment=Qt.AlignCenter)
+        note = QLabel("Ölçüler 1080p görüntüye göredir, başka çözünürlükte aynı oranda küçülür.", wordWrap=True)
+        for label, widget in (("Font", self.font_name), ("Boyut", self.font_size), ("Harf aralığı", self.spacing),
+                              ("Kenar kalınlığı", self.outline), ("Kenar yumuşaklığı", self.blur),
+                              ("Alttan boşluk", self.margin), ("Dosya biçimi", self.format), ("", reset)):
+            form.addRow(label, widget)
+        form.addRow(note)
+        form.addRow(self.sample)
+        self._set_look(settings.look())
+        self.font_name.currentTextChanged.connect(self._draw_sample)
+        for w in (self.font_size, self.spacing, self.outline, self.blur, self.margin):
+            w.valueChanged.connect(self._draw_sample)
+        return _page(form)
+
+    def _look(self) -> Look:
+        return Look(self.font_name.currentText().strip() or Look.font, self.font_size.value(), self.spacing.value(),
+                    self.outline.value(), self.blur.value(), self.margin.value())
+
+    def _set_look(self, look: Look):
+        self.font_name.setCurrentText(look.font)
+        for w, value in ((self.font_size, look.size), (self.spacing, look.spacing), (self.outline, look.outline),
+                         (self.blur, look.blur), (self.margin, look.margin)):
+            w.setValue(value)
+        self._draw_sample()
+
+    def _draw_sample(self, *_):
+        """Açık ve koyu zeminde gerçek oranıyla örnek."""
+        w, h, ratio = 496, 279, self.devicePixelRatioF()
+        image = QPixmap(round(w * ratio), round(h * ratio))
+        shade = QLinearGradient(0, 0, image.width(), image.height())
+        for at, color in ((0, "#22304f"), (0.45, "#7fa3c9"), (0.7, "#f3efe4"), (1, "#c98a5a")):
+            shade.setColorAt(at, QColor(color))
+        p = QPainter(image)
+        p.fillRect(image.rect(), shade)
+        p.drawImage(0, 0, caption.render("Bugün rüzgâr arkadan esiyor.\nTam gökkuşağında gitme havası.", self._look(),
+                                         image.width(), image.height()))
+        p.end()
+        image.setDevicePixelRatio(ratio)
+        self.sample.setPixmap(image)
+
+    def _try_anisub(self):
+        token = self.anisub.text().strip()
+        try:
+            name = oldsubs.check_token(token) if token else ""
+        except (SourceError, OSError, ValueError) as exc:  # requests hataları OSError'dır
+            QMessageBox.warning(self, "AniSub", str(exc) if isinstance(exc, SourceError) else "Bağlantı kurulamadı.")
+            return
+        QMessageBox.information(self, "AniSub", f"Token çalışıyor ({name})." if token else "Önce token gir.")
 
     def _try_key(self):
         try:
@@ -140,11 +238,18 @@ class SettingsDialog(QDialog):
         s.name_hints = self.hints.isChecked()
         s.prefer_embedded, s.bilingual = self.embedded.isChecked(), self.bilingual.isChecked()
         s.use_x, s.use_anilist = self.use_x.isChecked(), self.use_anilist.isChecked()
-        s.use_forums = self.use_forums.isChecked()
+        s.use_forums, s.use_old_subs = self.use_forums.isChecked(), self.use_old.isChecked()
+        s.backup_url, s.backup_model = self.backup_url.text().strip(), self.backup_model.text().strip()
+        look = self._look()
+        s.font, s.font_size, s.letter_spacing = look.font, look.size, look.spacing
+        s.outline, s.blur, s.bottom_margin = look.outline, look.blur, look.margin
+        s.subtitle_format = self.format.currentData()
         s.x_budget_usd = self.budget.value()
         s.max_terms, s.min_mentions = self.max_terms.value(), self.min_mentions.value()
         config.save(s)
-        stored = [config.set_secret("llm_key", self.key.text()), config.set_secret("x_token", self.token.text())]
+        stored = [config.set_secret(name, field.text()) for name, field in (
+            ("llm_key", self.key), ("x_token", self.token), ("backup_key", self.backup_key),
+            ("anisub_token", self.anisub)) if field.text().strip() or config.get_secret(name)]
         if not all(stored):
             QMessageBox.information(self, "Ayarlar", "Sistem kasası bulunamadı. Anahtarlar yalnızca "
                                                      "program açıkken hatırlanacak.")
@@ -193,7 +298,8 @@ class BatchDialog(QDialog):
         self.b_clear.clicked.connect(lambda: self.set_files([]))
         self.b_start.clicked.connect(self.start_or_stop)
         self.bar = QProgressBar()
-        note = QLabel("Türkçe altyazı her bölümün yanına ad.tr.srt olarak yazılır. İlk bölümde seçilen terimler "
+        self.make_video = QCheckBox("Bitince videoyu da oluştur (Video oluştur penceresindeki son ayarlarla)")
+        note = QLabel("Türkçe altyazı her bölümün yanına yazılır. İlk bölümde seçilen terimler "
                       "sonrakilerde de kullanılır; en iyi sonuç için önce bir bölümün terimlerini ana pencerede "
                       "kontrol et.")
         note.setWordWrap(True)
@@ -206,6 +312,7 @@ class BatchDialog(QDialog):
         layout.addWidget(self.title)
         layout.addWidget(note)
         layout.addWidget(self.table, 1)
+        layout.addWidget(self.make_video)
         layout.addWidget(self.bar)
         layout.addLayout(row)
         self.set_files([])
@@ -236,7 +343,8 @@ class BatchDialog(QDialog):
         llm = self.make_llm()
         if not llm:
             return
-        token = config.get_secret("x_token")
+        token, anisub = config.get_secret("x_token"), config.get_secret("anisub_token")
+        library, with_video = oldsubs.Library(config.old_subs_path()), self.make_video.isChecked()
         cost = pipeline.x_estimate(self.settings, token) * len(self.files)
         if cost and QMessageBox.question(
                 self, "X araması ücretli", f"{len(self.files)} bölüm için X hesabından en fazla yaklaşık "
@@ -248,10 +356,6 @@ class BatchDialog(QDialog):
             llm.cancelled = cancelled
             ok = 0
             for i, path in enumerate(files):
-                if any(path.with_name(f"{path.stem}.tr{e}").exists() for e in subs.SUB_EXTS):
-                    partial((i, "Atlandı: Türkçe altyazısı zaten var"))
-                    continue
-
                 def step(p, m, i=i):
                     partial((i, f"%{p} {m}"))
                     progress((i * 100 + p) // len(files), m)
@@ -259,7 +363,17 @@ class BatchDialog(QDialog):
                 llm.restart()
                 llm.on_wait = lambda text, i=i: partial((i, text))
                 try:
-                    out, doc, ev = pipeline.process_file(path, title, settings, llm, token, glossary, step, cancelled)
+                    out = video.find_subtitle(path)
+                    if out:
+                        text = "" if with_video else "Atlandı: Türkçe altyazısı zaten var"
+                    else:
+                        out, doc, ev = pipeline.process_file(path, title, settings, llm, token, glossary, step,
+                                                             cancelled, library=library, anisub_token=anisub)
+                        text = f"Bitti: {out.name} ({len(doc.cues)} satır, {len(ev.terms)} terim). {llm.warning}"
+                        ok += 1
+                    if with_video:
+                        text += " " + video.make_after(path, out, settings, step, cancelled)
+                    partial((i, text.strip()))
                 except Cancelled:
                     partial((i, "Durduruldu"))
                     raise
@@ -268,9 +382,6 @@ class BatchDialog(QDialog):
                     return ok, str(exc)
                 except Exception as exc:  # bir bölümün hatası diğerlerini durdurmasın
                     partial((i, f"Olmadı: {exc}"))
-                    continue
-                ok += 1
-                partial((i, f"Bitti: {out.name} ({len(doc.cues)} satır, {len(ev.terms)} terim). {llm.warning}".strip()))
             progress(100, "")
             return ok, ""
 
@@ -286,7 +397,7 @@ class BatchDialog(QDialog):
         self.worker.partial.connect(self._status)
         self.worker.done.connect(finish)
         self.worker.failed.connect(lambda t: self._end(t or "Durduruldu."))
-        for w in (self.b_add, self.b_clear, self.title):
+        for w in (self.b_add, self.b_clear, self.title, self.make_video):
             w.setEnabled(False)
         self.b_start.setText("Durdur")
         self.worker.start()
@@ -294,7 +405,7 @@ class BatchDialog(QDialog):
     def _end(self, text: str):
         self.worker.wait()
         self.worker = None
-        for w in (self.b_add, self.b_clear, self.title, self.b_start):
+        for w in (self.b_add, self.b_clear, self.title, self.make_video, self.b_start):
             w.setEnabled(True)
         self.b_start.setText("Başlat")
         self.setWindowTitle(f"Toplu işlem: {text}")

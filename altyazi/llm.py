@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import random
 import re
 import time
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 from zoneinfo import ZoneInfo
@@ -13,8 +15,11 @@ import requests
 
 from .subs import Cancelled
 
-WAITS = (4.0, 16.0, 60.0, 60.0)  # başarısız denemeler arasındaki bekleme, saniye
+COOL = (8.0, 30.0, 60.0, 120.0, 240.0)  # art arda hata veren modelin dinlendirileceği süre, saniye
+HOLD = 40.0  # iyi bir model bu süre içinde yeniden denenebilecekse zayıf modele geçilmez
+PATIENCE = 15 * 60.0  # hiçbir model yanıt vermezken en fazla bu kadar beklenir
 TIMEOUT = (20, 240)  # bağlanma ve yanıt süresi, uzun bir parça bir dakikayı aşabilir
+_WEAK = re.compile(r"lite|gemma|nano|(?<!ge)mini|:free", re.I)  # çevirisi bir miktar daha zayıf, hakkı bol modeller
 
 
 class LLMError(Exception):
@@ -30,17 +35,31 @@ class BadAnswer(LLMError):
 
 
 class _Trouble(Exception):
-    """Geçici sorun.
+    """Bu modelden yanıt alınamadı.
 
-    switch_after: bu kadar başarısız denemeden sonra yedek modele geçilir, None ise geçilmez.
-    hopeless: beklemenin faydası yok, örneğin günlük hak bitti.
+    wait: sunucunun istediği bekleme. dead: beklemenin faydası yok, örneğin günlük hak bitti.
+    gone: model bu serviste hiç yok. network: sorun modelde değil bağlantıda.
     """
 
-    def __init__(self, reason: str, switch_after: int | None = 2, wait: float = 0.0, missing: bool = False,
-                 hopeless: bool = False):
+    def __init__(self, reason: str, wait: float = 0.0, dead: bool = False, gone: bool = False, network: bool = False):
         super().__init__(reason)
-        self.reason, self.switch_after, self.wait = reason, switch_after, wait
-        self.missing, self.hopeless = missing, hopeless
+        self.reason, self.wait, self.dead, self.gone, self.network = reason, wait, dead or gone, gone, network
+
+
+@dataclass
+class Route:
+    """Denenebilecek bir model ve adresi."""
+    url: str
+    model: str
+    key: str
+    weak: bool = False
+    ready: float = 0.0  # saat buna gelene kadar dinlendirilir
+    failures: int = 0  # art arda
+    reason: str = ""  # son sorun, yanıt gelince silinir
+    dead: bool = False
+    gone: bool = False
+    json_mode: bool = True
+    system_role: bool = True
 
 
 def _retry_after(r) -> float:
@@ -75,13 +94,13 @@ def _quota_trouble(r) -> _Trouble:
     limits = limits or set(re.findall(r"limit: (\d+)", text))
     count = f" ({limits.pop()} istek)" if len(limits) == 1 and "_requests" in text else ""
     if count == " (0 istek)":
-        return _Trouble("bu hesabın ücretsiz katmanında kapalı", switch_after=1, hopeless=True)
+        return _Trouble("bu hesabın ücretsiz katmanında kapalı", dead=True)
     if "insufficient_quota" in text:
-        return _Trouble("hesabın kredisi bitmiş", switch_after=1, hopeless=True)
+        return _Trouble("hesabın kredisi bitmiş", dead=True)
     if daily or "per day" in text or wait > 900:
-        return _Trouble(f"günlük istek hakkı doldu{count}", switch_after=1, hopeless=True)
+        return _Trouble(f"günlük istek hakkı doldu{count}", dead=True)
     if violations or wait:
-        return _Trouble("dakikalık sınır doldu", switch_after=3, wait=min(wait + 1, 90.0))
+        return _Trouble("dakikalık sınır doldu", wait=min(wait + 1, 90.0))
     return _Trouble("kota veya istek sınırı doldu")
 
 
@@ -98,98 +117,133 @@ def next_reset(now: datetime | None = None) -> str:
 
 
 class LLM:
-    """fallbacks: asıl model yoğunsa, kotası dolduysa veya yanıt vermiyorsa sırayla denenecek modeller.
+    """Birden çok modeli sırayla kullanan istemci.
 
+    Yoğun olan (503) model kısa süre dinlendirilir ve hemen sıradaki denenir. Süresi dolunca yeniden ona dönülür,
+    böylece iş ne bekleyerek ne de gereksiz yere zayıf modelle geçer.
+
+    fallbacks: aynı adresteki yedek modeller. extra: başka servisler, (adres, model, key).
     batch: bir istekte gönderilecek altyazı satırı. Ücretsiz katmanda günlük istek sayısı çok az, token bol
     olduğu için büyük tutulur. Küçük yerel modellerde düşürülmeli.
     """
 
     def __init__(self, url: str, model: str, key: str, http=requests, sleep=time.sleep, fallbacks=(),
-                 batch: int = 120):
-        self.url, self.key = url.rstrip("/"), key
-        self.main = self.model = model
-        self.fallbacks = [m for m in dict.fromkeys(fallbacks) if m and m != model]
-        self.spares = list(self.fallbacks)
-        self.http, self.sleep = http, sleep
+                 batch: int = 120, extra=(), clock=time.monotonic):
+        url = url.rstrip("/")
+        self.main = model
+        self.routes = [Route(url, model, key)]
+        self.routes += [Route(url, m, key, bool(_WEAK.search(m))) for m in dict.fromkeys(fallbacks) if m and m != model]
+        self.routes += [Route(u.rstrip("/"), m, k, True) for u, m, k in extra]
+        self.current = self.routes[0]
+        self.http, self.sleep, self.clock = http, sleep, clock
         self.batch = batch
         self.requests = 0  # yanıtlanan istek sayısı
         self.tokens = 0  # bu nesneyle harcanan toplam token
-        self.reasons: dict[str, str] = {}  # yanıt vermeyen model -> neden
         self.warning = ""  # iş bitti ama bir adım eksik kaldıysa kullanıcıya gösterilecek not
         self.one_model = False  # True ise ilk yanıttan sonra model değişmez
-        self.answered = False
-        self.json_mode = True
         self.cancelled: Callable[[], bool] = lambda: False
         self.on_wait: Callable[[str], None] = lambda text: None
 
+    @property
+    def model(self) -> str:
+        """Son yanıtı veren model."""
+        return self.current.model
+
     def restart(self) -> None:
-        """Yeni bir bölüme yeniden asıl modelle başlar."""
-        self.model, self.spares, self.reasons, self.warning = self.main, list(self.fallbacks), {}, ""
+        """Yeni bölüm: hakkı biten modeller yeniden denenir, bu arada yenilenmiş olabilir."""
+        self.warning, self.current = "", self.routes[0]
+        for r in self.routes:
+            r.dead = r.gone
 
-    def _next_model(self, reason: str) -> bool:
-        if not self.spares or (self.one_model and self.answered):
-            return False
-        old, self.model = self.model, self.spares.pop(0)
-        self.on_wait(f"{old}: {reason}. {self.model} deneniyor…")
-        return True
+    def _pick(self) -> tuple[Route, float]:
+        """En uygun model ve ondan önce beklenecek süre."""
+        alive = [r for r in self.routes if not r.dead]
+        if self.one_model and self.requests:
+            alive = [r for r in alive if r is self.current]
+        if not alive:
+            raise QuotaError(self._explain())
+        left = {id(r): max(0.0, r.ready - self.clock()) for r in alive}
+        best = min(alive, key=lambda r: left[id(r)] + (HOLD if r.weak else 0))
+        return best, left[id(best)]
 
-    def _headers(self) -> dict:
-        return {"Authorization": f"Bearer {self.key}"} if self.key else {}
-
-    def _pause(self, seconds: float, reason: str) -> None:
+    def _pause(self, seconds: float, route: Route) -> None:
         """Beklerken durdurma isteğini de dinler."""
-        self.on_wait(f"LLM: {reason}, {seconds:.0f} sn sonra yeniden denenecek…")
+        self.on_wait(f"{route.model}: {route.reason}, {seconds:.0f} sn sonra yeniden denenecek…")
         while seconds > 0:
             if self.cancelled():
                 raise Cancelled()
             self.sleep(min(1, seconds))
             seconds -= 1
+        route.ready = 0.0
+
+    def _rest(self, route: Route, trouble: _Trouble) -> None:
+        """Yanıt vermeyen modeli dinlendirir, sırada başkası varsa kullanıcıya söyler."""
+        route.reason, route.dead, route.gone = trouble.reason, trouble.dead, trouble.gone
+        route.failures += 1
+        seconds = max(trouble.wait, COOL[min(route.failures, len(COOL)) - 1]) * random.uniform(1, 1.2)
+        for r in self.routes:
+            if r is route or (trouble.network and r.url == route.url):
+                r.ready = self.clock() + seconds
+        after, wait = self._pick()
+        if after is not route and not wait:
+            self.on_wait(f"{route.model}: {trouble.reason}. {after.model} deneniyor…")
 
     def models(self) -> list[str]:
         """Bu anahtarla kullanılabilen modeller. Anahtarı denemek için de kullanılır."""
+        route = self.routes[0]
         try:
-            r = self.http.get(f"{self.url}/models", headers=self._headers(), timeout=30)
+            r = self.http.get(f"{route.url}/models", headers=_headers(route), timeout=30)
         except requests.RequestException as exc:
             raise LLMError(f"Bağlantı kurulamadı ({type(exc).__name__}).") from None
         if r.status_code != 200:
             raise LLMError(f"Anahtar kabul edilmedi (HTTP {r.status_code}).")
         return sorted(str(m.get("id", "")).removeprefix("models/") for m in r.json().get("data", []))
 
-    def _explain(self, trouble: _Trouble) -> str:
+    def _explain(self) -> str:
         """Kullanıcının ne yapacağını bilmesi için: hangi model neden yanıt vermedi, hak ne zaman yenilenir?"""
-        many = len(self.reasons) > 1
-        text = "Hiçbir model yanıt vermedi." if many else f"LLM yanıt vermedi: {trouble.reason}."
-        if any("günlük" in why for why in self.reasons.values()) and "googleapis" in self.url:
+        bad = [r for r in self.routes if r.reason and not r.gone]
+        text = "Hiçbir model yanıt vermedi." if len(bad) > 1 else f"LLM yanıt vermedi: {bad[0].reason if bad else '?'}."
+        if any("günlük" in r.reason and "googleapis" in r.url for r in bad):
             text += f" Günlük hakların yenilenme saati: {next_reset()}."
-        return text + "".join(f"\n• {m}: {why}" for m, why in self.reasons.items() if many)
+        return text + "".join(f"\n• {r.model}: {r.reason}" for r in bad if len(bad) > 1)
 
-    def _request(self, messages: list[dict]) -> dict:
-        body = {"model": self.model, "messages": messages}
-        if self.json_mode:
+    def _request(self, route: Route, system: str, user: str) -> dict:
+        if route.system_role:
+            messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        else:
+            messages = [{"role": "user", "content": f"{system}\n\n{user}"}]
+        body = {"model": route.model, "messages": messages}
+        if route.json_mode:
             body["response_format"] = {"type": "json_object"}
         try:
-            r = self.http.post(f"{self.url}/chat/completions", json=body, headers=self._headers(), timeout=TIMEOUT)
+            r = self.http.post(f"{route.url}/chat/completions", json=body, headers=_headers(route), timeout=TIMEOUT)
         except requests.ReadTimeout:
-            raise _Trouble("zamanında yanıt vermedi", switch_after=1) from None  # zaten dakikalarca beklendi
+            raise _Trouble("zamanında yanıt vermedi", wait=120) from None  # zaten dakikalarca beklendi
         except requests.RequestException as exc:
-            raise _Trouble(f"bağlantı kurulamadı ({type(exc).__name__})", switch_after=None) from None
-        code = r.status_code
+            raise _Trouble(f"bağlantı kurulamadı ({type(exc).__name__})", network=True) from None
+        code, main = r.status_code, route is self.routes[0]
         if code == 429:
             raise _quota_trouble(r)
+        if code == 503:
+            raise _Trouble("şu an çok yoğun (503)", wait=min(120.0, _retry_after(r)))
         if code >= 500:
             raise _Trouble(f"sunucu hatası {code}", wait=min(120.0, _retry_after(r)))
-        if code == 400 and self.json_mode:
-            self.json_mode = False  # servis bu ayarı desteklemiyor olabilir, istem zaten JSON istiyor
-            return self._request(messages)
-        if code in (400, 404) and self.model != self.main:
-            raise _Trouble("bu serviste kullanılamıyor", missing=True)
-        if code in (400, 401, 403):
+        if code == 400 and "api key" not in _text(r).lower():
+            # Bazı modeller (ör. Gemma) JSON ayarını veya sistem mesajını kabul etmez, istem ikisi olmadan da yeterli
+            if route.json_mode:
+                route.json_mode = False
+                return self._request(route, system, user)
+            if route.system_role:
+                route.system_role = False
+                return self._request(route, system, user)
+        if code in (400, 401, 403) and main:
             raise LLMError(f"LLM isteği reddedildi (HTTP {code}). API key ve model adını kontrol et.")
-        if code == 404:
-            raise LLMError(f"'{self.model}' modeli bulunamadı. Ayarlardan model adını değiştir.")
+        if code == 404 and main:
+            raise LLMError(f"'{route.model}' modeli bulunamadı. Ayarlardan model adını değiştir.")
         if code != 200:
-            raise LLMError(f"LLM hatası: HTTP {code}")
+            raise _Trouble(f"bu serviste kullanılamıyor (HTTP {code})", gone=True)
         self.requests += 1
+        self.current, route.failures, route.reason = route, 0, ""
         try:
             data = r.json()
             self.tokens += int((data.get("usage") or {}).get("total_tokens") or 0)
@@ -198,44 +252,50 @@ class LLM:
             raise BadAnswer("LLM yanıt vermedi: yanıt geçerli JSON değildi.") from None
 
     def json(self, system: str, user: str, tries: int = 1) -> dict:
-        """Yanıtı JSON olarak döner. Sorun geçiciyse bekleyip yeniden dener, sürerse yedek modele geçer.
+        """Yanıtı JSON olarak döner. Yoğun veya hakkı biten modelde sıradakine geçer, hepsi yoğunsa bekler.
 
         Yanıt JSON değilse tries kadar yeniden ister, sonra BadAnswer verir. İsteği küçültmek çağırana kalır.
         """
-        messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
-        failures = 0
+        waited, patience = 0.0, PATIENCE
         while True:
             if self.cancelled():
                 raise Cancelled()
+            route, wait = self._pick()
+            if wait > 0:
+                if waited + wait > patience:
+                    raise LLMError(self._explain())
+                self._pause(wait, route)
+                waited += wait
+                continue
             try:
-                answer = self._request(messages)
-                self.answered = True
-                self.reasons.pop(self.model, None)
-                return answer
+                return self._request(route, system, user)
             except BadAnswer:
                 tries -= 1
                 if tries < 1:
                     raise
             except _Trouble as trouble:
-                failures += 1
-                if trouble.missing:
-                    self.fallbacks.remove(self.model)
-                    if not self._next_model(trouble.reason):
-                        self.model = self.main  # başka yedek yok, asıl modeli beklemeye dön
-                    failures = 0
-                    continue
-                self.reasons[self.model] = trouble.reason
-                if trouble.switch_after and failures >= trouble.switch_after and self._next_model(trouble.reason):
-                    failures = 0
-                    continue
-                if trouble.hopeless or failures > len(WAITS):
-                    raise (QuotaError if trouble.hopeless else LLMError)(self._explain(trouble)) from None
-                self._pause(max(WAITS[failures - 1], trouble.wait), trouble.reason)
+                if trouble.network and not self.requests:
+                    patience = 120.0  # hiç bağlanılamadıysa sorun büyük olasılıkla bilgisayarın internetinde
+                self._rest(route, trouble)
+
+
+def _headers(route: Route) -> dict:
+    return {"Authorization": f"Bearer {route.key}"} if route.key else {}
+
+
+def _text(r) -> str:
+    try:
+        return json.dumps(r.json())
+    except ValueError:
+        return ""
 
 
 def parse_json(text: str) -> dict:
-    text = re.sub(r"^\s*```(?:json)?|```\s*$", "", text.strip())
-    value = json.loads(text)
+    """JSON ayarı olmayan modeller yanıtı kod bloğuna veya açıklamanın içine koyabilir."""
+    try:
+        value = json.loads(text)
+    except ValueError:
+        value = json.loads(text[text.index("{"):text.rindex("}") + 1])
     if not isinstance(value, dict):
         raise ValueError("JSON nesnesi bekleniyordu")
     return value

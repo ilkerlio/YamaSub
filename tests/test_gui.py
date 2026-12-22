@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -12,8 +13,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 QtWidgets = pytest.importorskip("PySide6.QtWidgets")
 from PySide6.QtCore import QEventLoop, QTimer  # noqa: E402
 
-from altyazi import config, evaluate, project, sources, subs  # noqa: E402
-from altyazi.gui import dialogs, window  # noqa: E402
+from altyazi import config, evaluate, project, sources, subs, video  # noqa: E402
+from altyazi.gui import dialogs, export, window  # noqa: E402
 from altyazi.llm import LLM  # noqa: E402
 
 EXAMPLES = Path(__file__).parent.parent / "ornek"
@@ -247,7 +248,7 @@ def test_batch_and_dialogs(app, tmp_path):
     s.store()
     assert config.load().extra_prompt == "Hitapları koru"
     assert config.load().honorifics and config.load().fallbacks()[0] == "gemini-3.6-flash"
-    assert "Listede olmayan: gemini-3.8-flash, gemini-3.6-flash, " in w.boxes[-2]
+    assert "Listede olmayan: gemini-3.8-flash, gemini-3.6-flash, " in w.boxes[-1]
 
 
 def test_report(app, tmp_path, monkeypatch):
@@ -352,3 +353,119 @@ def test_batch_stops_at_the_quota_and_continues(app, tmp_path):
     wait(lambda: d.worker)
     assert d.windowTitle() == "Toplu işlem: 2/3 bölüm bitti." and (tmp_path / "b3.tr.srt").exists()
     d.close()
+
+
+@pytest.fixture
+def small_video(tmp_path):
+    """Yanında altyazısı olan 12 saniyelik küçük video."""
+    path = tmp_path / "bolum.mkv"
+    subprocess.run([video._ffmpeg(), "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=96x54:r=12:d=12", "-c:v",
+                    "libx264", "-pix_fmt", "yuv420p", str(path)], check=True)
+    (tmp_path / "bolum.srt").write_bytes((EXAMPLES / "ornek.srt").read_bytes())
+    return path
+
+
+def test_video_window(app, small_video, monkeypatch):
+    w, opened = app, []
+    monkeypatch.setattr(export.QDesktopServices, "openUrl", lambda url: opened.append(Path(url.toLocalFile())))
+    w.make_video()
+    assert "Önce bir video aç" in w.boxes[-1]
+    w.load_path(small_video.with_suffix(".srt"))
+    wait(lambda: w.worker)
+    w.doc.cues[0].target = "Merhaba"
+    w.make_video()
+    d = w.findChild(export.VideoDialog)
+    assert d.size_note.text() == "96x54 → 1920x1080" and d.model.currentData() == "clean" and d.upscale.isChecked()
+    d.model.setCurrentIndex(d.model.findData("faithful"))
+    d.start(True)
+    shot(d, "video_suruyor")
+    wait(lambda: d.worker, 60000)
+    assert opened[-1].name == "altyazi-deneme.mp4" and "Bölümün tamamı yaklaşık" in d.status.text()
+    with video.av.open(str(opened[-1])) as box:
+        assert 9.5 < box.duration / 1e6 < 10.5
+    shot(d, "video")
+    d.upscale.setChecked(False)
+    assert d.output.text().endswith("bolum.tr.mp4") and not d.model.isEnabled()
+    d.mode.setCurrentIndex(d.mode.findData(video.NONE))
+    assert not d.b_start.isEnabled() and not d.b_trial.isEnabled()  # yapılacak bir şey yok
+    d.mode.setCurrentIndex(d.mode.findData(video.TRACK))
+    d._start_or_stop()
+    wait(lambda: d.worker, 60000)
+    assert small_video.with_name("bolum.tr.mkv").exists() and d.status.text().startswith("Hazır")
+    s = config.load()
+    assert (s.video_mode, s.video_upscale, s.video_model) == ("track", False, "faithful")
+    d.close()
+
+
+def test_look_applies_to_preview_and_saved_file(app, tmp_path, monkeypatch):
+    w = app
+    open_example(w)
+    w.doc.cues[0].target = "Merhaba"
+    s = dialogs.SettingsDialog(w.settings, w)
+    s.show()
+    for i in range(4):
+        s.findChild(QtWidgets.QTabWidget).setCurrentIndex(i)
+        shot(s, f"ayar_{i}")
+    assert s.font_name.currentText() == "DINish SemiBold" and s.font_size.value() == 66
+    s.font_size.setValue(90)
+    s.backup_url.setText("https://openrouter.ai/api/v1")
+    s.store()
+    monkeypatch.setattr(window.SettingsDialog, "exec", lambda self: None)
+    w.open_settings()
+    assert w.player.look.size == 90 and config.load().backup_url == "https://openrouter.ai/api/v1"
+    monkeypatch.setattr(window.QFileDialog, "getSaveFileName", lambda *a: (str(tmp_path / "a.ass"), ""))
+    w.export()
+    assert "Style: Default,DINish SemiBold,90," in (tmp_path / "a.ass").read_text(encoding="utf-8")
+
+
+def test_old_translation_from_the_menu_changes_the_choice(app, tmp_path, monkeypatch):
+    w = app
+    open_example(w)
+    old = tmp_path / "eski.srt"
+    old.write_text("".join(f"{i}\n00:00:0{i},000 --> 00:00:0{i},900\nBu bizim yoldaşımız {i}.\n\n" for i in range(1, 9)),
+                   encoding="utf-8")
+    monkeypatch.setattr(window.QFileDialog, "getOpenFileNames", lambda *a: ([str(old)], ""))
+    w.title.setText("")
+    w.import_old_subs()
+    assert "Önce anime adını yaz" in w.boxes[-1]
+    w.title.setText("Deneme")
+    w.import_old_subs()
+    assert "1 eski çeviri eklendi (8 satır)" in w.message.text()
+    w.run_terms()
+    wait(lambda: w.worker)
+    term = next(t for t in w.terms if t.source == "仲間")
+    assert term.chosen == "yoldaş" and term.old["yoldaş"] == 8 and "eski.srt (8 satır)" in w.message.text()
+    w.term_table.selectRow(w.terms.index(term))
+    assert "Eski çeviri" in w.detail.toHtml()
+    shot(w, "terim_eski")
+
+
+def test_batch_can_also_make_the_videos(app, small_video):
+    """Çevrilmiş bölümün yalnızca videosu, çevrilmemişin önce altyazısı sonra videosu yapılır."""
+    w = app
+    small_video.with_name("bolum.tr.srt").write_bytes((EXAMPLES / "ornek.srt").read_bytes())
+    w.settings.video_upscale = False
+    d = dialogs.BatchDialog("Örnek", w.settings, w._llm, w.glossary, w)
+    d.set_files([small_video, small_video.with_name("yok.mkv")])
+    d.make_video.setChecked(True)
+    d.start_or_stop()
+    wait(lambda: d.worker, 60000)
+    assert d.table.item(0, 1).text().startswith("Video: bolum.tr.mp4") and d.table.item(1, 1).text().startswith("Olmadı")
+    assert small_video.with_name("bolum.tr.mp4").exists()
+    d.close()
+
+
+def test_closing_the_program_stops_the_video_job(app, small_video, monkeypatch):
+    w = app
+    w.load_path(small_video.with_suffix(".srt"))
+    wait(lambda: w.worker)
+    w.make_video()
+    d = w.findChild(export.VideoDialog)
+    d.model.setCurrentIndex(d.model.findData("clean"))
+    d.start(False)
+    w.dirty = False
+    monkeypatch.setattr(window.QMessageBox, "question", lambda *a: QtWidgets.QMessageBox.No)
+    assert not w.close() and d.worker.isRunning()
+    monkeypatch.setattr(window.QMessageBox, "question", lambda *a: QtWidgets.QMessageBox.Yes)
+    assert w.close() and d.worker.isFinished()
+    assert sorted(p.name for p in small_video.parent.glob("bolum*")) == ["bolum.mkv", "bolum.srt"]

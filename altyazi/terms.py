@@ -1,12 +1,13 @@
 """Terim seçimi: bir terimin hangi Türkçe karşılığı toplulukta daha çok kullanılıyor?
 
-Karar LLM'e bırakılmaz. Her gönderide her karşılık en fazla bir kez sayılır ve
-Türkçe gönderilerde en çok geçen seçilir. Kanıt azsa LLM önerisine dönülür.
+Karar LLM'e bırakılmaz. İki kanıt sayılır: izleyicilerin yazıları (her gönderide her karşılık en fazla
+bir kez) ve eski Türkçe çeviriler (her çevirmenin bir oyu var). Kanıt azsa LLM önerisine dönülür.
 """
 
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from dataclasses import dataclass, field
 from functools import lru_cache
 
@@ -59,12 +60,17 @@ class Term:
     status: str = WEAK
     counts: dict[str, int] = field(default_factory=dict)  # Türkçe gönderiler
     foreign: dict[str, int] = field(default_factory=dict)  # diğer diller, sadece bilgi
+    old: dict[str, int] = field(default_factory=dict)  # eski Türkçe çevirilerde geçiş sayısı
     examples: list[Post] = field(default_factory=list)
     saved: bool = False  # karar önceki bir bölümden geliyor
 
     @property
     def total(self) -> int:
-        return sum(self.counts.values())
+        """Türkçe kanıtların toplamı."""
+        return sum(self.counts.values()) + sum(self.old.values())
+
+    def evidence(self, variant: str) -> int:
+        return self.counts.get(variant, 0) + self.old.get(variant, 0)
 
 
 def count_variants(variants: list[str], text: str) -> set[str]:
@@ -77,10 +83,42 @@ def count_variants(variants: list[str], text: str) -> set[str]:
     return found
 
 
-def decide(term: Term, posts: list[Post], min_mentions: int = 5) -> None:
-    """Gönderileri sayar ve karşılığı seçer. Elle seçilen ve önceki bölümden gelen karar korunur."""
-    if term.saved and not posts:
+class OldText:
+    """Eski çeviriler, çevirmen başına tek metin olarak. Satır satır aramaktan çok daha hızlıdır."""
+
+    def __init__(self, subs: list = ()):
+        lines: dict[str, list[str]] = defaultdict(list)
+        for sub in subs:
+            lines[fold(sub.translator)] += sub.lines
+        # Kopya dosyalar sayıyı şişirmesin. Ayraç, bir karşılığın iki satıra yayılmasını önler.
+        self.texts = [fold(" ¦ ".join(dict.fromkeys(ls))) for ls in lines.values()]
+
+    def count(self, variants: list[str]) -> list[dict[str, int]]:
+        """Çevirmen başına {karşılık: geçiş sayısı}."""
+        out = []
+        for rest in self.texts:
+            found = {}
+            for v in sorted(variants, key=len, reverse=True):
+                rest, found[v] = term_pattern(v).subn(" \0 ", rest)
+            out.append(found)
+        return out
+
+
+def _shares(groups: list[dict[str, int]]) -> dict[str, float]:
+    """Her grubun (çevirmen veya forumlar) oyu eşittir: çok yazan taraf sonucu tek başına belirlemesin."""
+    groups = [g for g in groups if sum(g.values())]
+    total: dict[str, float] = defaultdict(float)
+    for g in groups:
+        for v, n in g.items():
+            total[v] += n / sum(g.values()) / len(groups)
+    return total
+
+
+def decide(term: Term, posts: list[Post], min_mentions: int = 5, old: OldText | None = None) -> None:
+    """Kanıtları sayar ve karşılığı seçer. Elle seçilen ve önceki bölümden gelen karar korunur."""
+    if term.saved and not posts and not (old and old.texts):
         return  # eldeki eski sayıları silme
+    had_old = any(term.old.values())
     term.counts = dict.fromkeys(term.variants, 0)
     term.foreign = dict.fromkeys(term.variants, 0)
     term.examples = []
@@ -96,15 +134,25 @@ def decide(term: Term, posts: list[Post], min_mentions: int = 5) -> None:
             bucket[v] += 1
         if found and post.lang == "tr":
             term.examples.append(post)
-    if term.status == MANUAL or term.saved:
+    by_translator = old.count(term.variants) if old else []
+    term.old = {v: sum(g[v] for g in by_translator) for v in term.variants} if by_translator else {}
+    if term.status == MANUAL or (term.saved and (had_old or not any(term.old.values()))):
         return
+    term.saved = False  # önceki karar eski çevirilere bakılmadan verilmişse bir kez yeniden değerlendirilir
     if term.total < min_mentions:
         term.status = WEAK
         term.chosen = term.suggested or (term.variants[0] if term.variants else term.source)
         return
-    # Eşitlikte LLM önerisi öne geçer
-    term.chosen = max(term.variants, key=lambda v: (term.counts[v], v == term.suggested))
-    clear = term.counts[term.chosen] / term.total >= 0.6
+    # İki kanıtın ağırlığı eşit, az veri olanınki daha düşük. Eşitlikte LLM önerisi öne geçer.
+    score: dict[str, float] = defaultdict(float)
+    # "arkadaş" gibi günlük sözler çeviride terimden bağımsız da geçer, bu yüzden yarım sayılır
+    halved = [{v: n / 2 if v in term.common else n for v, n in g.items()} for g in by_translator]
+    for groups in ([term.counts], halved):
+        weight = min(1.0, sum(sum(g.values()) for g in groups) / (2 * min_mentions))
+        for v, share in _shares(groups).items():
+            score[v] += weight * share
+    term.chosen = max(term.variants, key=lambda v: (round(score[v], 6), v == term.suggested))
+    clear = score[term.chosen] / sum(score.values()) >= 0.6
     # "abi" gibi sözler terimden bağımsız da yazılır, sayısı tek başına güçlü kanıt değildir
     term.status = STRONG if clear and term.chosen not in term.common else MIXED
 

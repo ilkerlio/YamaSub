@@ -9,6 +9,9 @@ from pathlib import Path
 
 import pysubs2
 
+from . import style
+from .style import Look
+
 SUB_EXTS = {".srt", ".ass", ".ssa", ".vtt"}
 MEDIA_EXTS = {".mkv", ".mp4", ".webm", ".avi", ".mov", ".m4v", ".ts", ".mp3", ".wav", ".m4a", ".flac", ".ogg"}
 _LEADING_TAGS = re.compile(r"^(?:\{[^}]*\})+")
@@ -63,8 +66,11 @@ def load(path: str | Path) -> Document:
     return document_from(_read(Path(path)))
 
 
-def save(doc: Document, path: str | Path, bilingual: bool = False) -> int:
-    """Dosyayı yazar, çevrilmediği için kaynak diliyle yazılan satır sayısını döner."""
+def save(doc: Document, path: str | Path, bilingual: bool = False, look: Look | None = None) -> int:
+    """Dosyayı yazar, çevrilmediği için kaynak diliyle yazılan satır sayısını döner.
+
+    look: .ass dosyasındaki font ve boyut. .srt ve .vtt görünüm bilgisi taşıyamaz.
+    """
     ssa = copy.deepcopy(doc.original) if doc.original else pysubs2.SSAFile()
     events = ssa.events
     kept = [ev for ev in events if not _is_speech(ev)]  # yorumlar ve çizimler aynen kalır
@@ -82,6 +88,8 @@ def save(doc: Document, path: str | Path, bilingual: bool = False) -> int:
         ev.start, ev.end = cue.start, cue.end
         kept.append(ev)
     ssa.events = sorted(kept, key=lambda ev: (ev.start, ev.end))
+    if look and Path(path).suffix.lower() == ".ass":
+        style.apply(ssa, look)
     ssa.save(str(path), encoding="utf-8")
     return missing
 

@@ -5,15 +5,17 @@ from __future__ import annotations
 from bisect import bisect_right
 
 from PySide6.QtCore import QRectF, Qt, QUrl, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QBrush, QPainter, QPixmap
 from PySide6.QtMultimedia import QAudioOutput, QMediaMetaData, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QGraphicsVideoItem
 from PySide6.QtWidgets import (
-    QComboBox, QGraphicsPathItem, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel, QPushButton, QSlider,
+    QComboBox, QGraphicsPixmapItem, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel, QPushButton, QSlider,
     QVBoxLayout, QWidget,
 )
 
+from ..style import Look
 from ..subs import Cue, format_time
+from . import caption
 
 
 class Player(QWidget):
@@ -25,6 +27,7 @@ class Player(QWidget):
         self.starts: list[int] = []
         self.row = -1
         self.pending = -1  # video yüklenince gidilecek yer
+        self.path = ""  # açık video
         self.player = QMediaPlayer(self)
         self.audio = QAudioOutput(self)
         self.player.setAudioOutput(self.audio)
@@ -32,14 +35,11 @@ class Player(QWidget):
         self.scene.setBackgroundBrush(QBrush(Qt.black))
         self.video = QGraphicsVideoItem()
         self.scene.addItem(self.video)
-        self.caption = QGraphicsPathItem()
-        self.caption.setBrush(QBrush(Qt.white))
-        self.caption.setPen(QPen(QColor("black"), 1))
+        self.look = Look()
+        self.caption = QGraphicsPixmapItem()
         self.caption.setZValue(1)
-        self.outline = QGraphicsPathItem()
-        self.outline.setPen(QPen(QColor("black"), 5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        self.scene.addItem(self.outline)
         self.scene.addItem(self.caption)
+        self.video.nativeSizeChanged.connect(lambda _: self._show_caption())
         self.player.setVideoOutput(self.video)
 
         self.view = QGraphicsView(self.scene)
@@ -80,7 +80,7 @@ class Player(QWidget):
 
     def load(self, path: str) -> None:
         self.player.stop()
-        self.pending = -1
+        self.pending, self.path = -1, path
         self.b_play.setEnabled(bool(path))
         self.player.setSource(QUrl.fromLocalFile(path) if path else QUrl())
         if path:
@@ -149,19 +149,14 @@ class Player(QWidget):
         w, h = max(1, size.width()), max(1, size.height())
         self.scene.setSceneRect(QRectF(0, 0, w, h))
         self.video.setSize(QRectF(0, 0, w, h).size())
-        font = QFont(self.font())
-        font.setPixelSize(max(13, h // 14))
-        font.setBold(True)
-        path = QPainterPath()
-        lines = text.split("\n") if text else []
-        step = int(font.pixelSize() * 1.25)
-        for n, line in enumerate(lines):
-            part = QPainterPath()
-            part.addText(0, 0, font, line)
-            y = h - 14 - step * (len(lines) - 1 - n)
-            path.addPath(part.translated((w - part.boundingRect().width()) / 2, y))
-        self.caption.setPath(path)
-        self.outline.setPath(path)
+        native = self.video.nativeSize()
+        fit = min(w / native.width(), h / native.height()) if native.width() > 0 else 0
+        vw, vh = (round(native.width() * fit), round(native.height() * fit)) if fit else (w, h)
+        ratio = self.devicePixelRatioF()
+        image = caption.render(text, self.look, round(vw * ratio), round(vh * ratio))
+        image.setDevicePixelRatio(ratio)
+        self.caption.setPixmap(QPixmap.fromImage(image))
+        self.caption.setPos((w - vw) / 2, (h - vh) / 2)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

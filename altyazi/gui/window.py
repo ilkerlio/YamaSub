@@ -16,11 +16,14 @@ from PySide6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QTabWidget, QTextBrowser, QVBoxLayout, QWidget,
 )
 
-from .. import config, evaluate, glossary, honorifics, media as media_file, pipeline, project, quality, sources, subs
+from .. import (
+    config, evaluate, glossary, honorifics, media as media_file, oldsubs, pipeline, project, quality, sources, subs,
+)
 from ..llm import LLM
 from ..subs import Cue
 from ..terms import MANUAL, MIXED, STRONG, WEAK, Term, consistency
 from ..translate import repair, translate
+from . import export
 from .dialogs import BatchDialog, ReplaceDialog, SettingsDialog
 from .player import Player
 from .worker import Worker
@@ -56,6 +59,7 @@ class MainWindow(QMainWindow):
         self.setAcceptDrops(True)
         self.settings = config.load()
         self.glossary = glossary.Glossary(config.glossary_path())
+        self.library = oldsubs.Library(config.old_subs_path())
         self.doc = subs.Document()
         self.path: Path | None = None  # açılan video veya altyazı
         self.project_path: Path | None = None
@@ -68,6 +72,7 @@ class MainWindow(QMainWindow):
         self.filling = False
         self.dirty = False
         self._build()
+        self.player.look = self.settings.look()
         self._menus()
         self.autosave = QTimer(self, singleShot=True, interval=3000)
         self.autosave.timeout.connect(self._autosave)
@@ -93,14 +98,15 @@ class MainWindow(QMainWindow):
         font.setBold(True)
         self.b_all.setFont(font)
         self.b_export = QPushButton("Altyazıyı kaydet")
+        self.b_video = QPushButton("Video oluştur", toolTip="Altyazıyı videoya ekler, istenirse AI ile 1080p'ye büyütür")
         for button, slot in ((self.b_open, self.open_file), (self.b_terms, self.run_terms),
                              (self.b_translate, self.run_translate), (self.b_all, self.run_all),
-                             (self.b_export, self.export)):
+                             (self.b_export, self.export), (self.b_video, self.make_video)):
             button.clicked.connect(lambda _=False, s=slot: s())
         top = QHBoxLayout()
         top.addWidget(self.b_open)
         top.addWidget(self.title, 1)
-        for b in (self.b_all, self.b_terms, self.b_translate, self.b_export):
+        for b in (self.b_all, self.b_terms, self.b_translate, self.b_export, self.b_video):
             top.addWidget(b)
 
         self.search = QLineEdit(placeholderText="Satırlarda ara", clearButtonEnabled=True)
@@ -195,6 +201,7 @@ class MainWindow(QMainWindow):
         self.a_save = self._action(m, "Projeyi kaydet", self.save_project, QKeySequence.Save)
         self.a_save_as = self._action(m, "Projeyi farklı kaydet…", lambda: self.save_project(True))
         self.a_export = self._action(m, "Altyazıyı kaydet…", self.export, "Ctrl+E")
+        self.a_video = self._action(m, "Video oluştur (1080p, gömülü altyazı)…", self.make_video, "Ctrl+Shift+E")
         m.addSeparator()
         self.a_batch = self._action(m, "Toplu işlem…", self.open_batch, "Ctrl+B")
 
@@ -213,6 +220,7 @@ class MainWindow(QMainWindow):
         self._action(m, "Oynat / duraklat", self.player.toggle, "Ctrl+P")
 
         m = bar.addMenu("Terimler")
+        self.a_old = self._action(m, "Eski Türkçe çeviri ekle (.srt, .ass, .zip, .rar)…", self.import_old_subs)
         self.a_import = self._action(m, "Forum dosyası ekle (.txt, .csv)…", self.import_posts)
         self.a_terms_in = self._action(m, "Sözlük içe aktar (.csv)…", self.import_terms)
         self.a_terms_out = self._action(m, "Sözlük dışa aktar (.csv)…", self.export_terms)
@@ -224,7 +232,7 @@ class MainWindow(QMainWindow):
     def _refresh(self):
         busy = self.worker is not None
         has = bool(self.doc.cues)
-        for w in (self.b_open, self.a_open, self.a_settings, self.title, self.a_import, self.a_batch):
+        for w in (self.b_open, self.a_open, self.a_settings, self.title, self.a_import, self.a_old, self.a_batch):
             w.setEnabled(not busy)
         for w in (self.b_terms, self.b_translate, self.b_all, self.b_export, self.b_add, self.a_save, self.a_save_as,
                   self.a_export, self.a_shift, self.a_replace, self.a_terms_in, *self.row_actions):
@@ -305,8 +313,7 @@ class MainWindow(QMainWindow):
         if not key and not local:
             QMessageBox.information(self, "API key gerekli", "Araçlar > Ayarlar'dan LLM API key'ini gir.")
             return None
-        return LLM(self.settings.llm_url, self.settings.llm_model, key, fallbacks=self.settings.fallbacks(),
-                   batch=self.settings.batch_lines)
+        return LLM(self.settings.llm_url, self.settings.llm_model, key, **config.llm_options(self.settings))
 
     def _active_terms(self) -> list[Term]:
         return honorifics.active_terms(self.terms, self.settings.honorifics)
@@ -431,20 +438,28 @@ class MainWindow(QMainWindow):
 
     def export(self):
         known = self.path and self.path.suffix.lower() in subs.SUB_EXTS
-        ext = self.path.suffix.lower() if known else (".ass" if self.doc.original else ".srt")
-        start = str(self.path.with_name(f"{self.path.stem}.tr{ext}")) if self.path else "altyazi.tr.srt"
+        ext = self.path.suffix.lower() if known else f".{self.settings.subtitle_format}"
+        start = str(self.path.with_name(f"{self.path.stem}.tr{ext}")) if self.path else f"altyazi.tr{ext}"
         name, _ = QFileDialog.getSaveFileName(self, "Altyazıyı kaydet", start, SUB_FILTER)
         if not name:
             return
         if Path(name).suffix.lower() not in subs.SUB_EXTS:
             name += ext
         try:
-            missing = subs.save(self.doc, name, self.settings.bilingual)
+            missing = subs.save(self.doc, name, self.settings.bilingual, self.settings.look())
         except Exception as exc:
             QMessageBox.warning(self, "Kaydedilemedi", str(exc))
             return
         note = f" {missing} satır çevrilmediği için özgün dilde kaldı." if missing else ""
         self.message.setText(f"Altyazı kaydedildi: {Path(name).name}.{note}")
+
+    def make_video(self):
+        source = self.player.path or self.path
+        if not source or Path(source).suffix.lower() not in subs.MEDIA_EXTS:
+            QMessageBox.information(self, "Video gerekli", "Önce bir video aç. Altyazı dosyası açtıysan video aynı "
+                                                           "klasörde ve aynı adda olmalı.")
+            return
+        export.open_dialog(self, Path(source), self.doc, self.settings, self.player.player.position() / 1000)
 
     # --- otomatik kayıt ---
 
@@ -522,6 +537,7 @@ class MainWindow(QMainWindow):
         token = config.get_secret("x_token")
         title, media, terms = self._current_title(), self.media, list(self.terms)
         imported, s, store = list(self.imported), copy.copy(self.settings), self.glossary
+        library, anisub = self.library, config.get_secret("anisub_token")
 
         def job(progress, cancelled, partial):
             self._wire(llm, cancelled, progress)
@@ -529,7 +545,8 @@ class MainWindow(QMainWindow):
             if with_terms:
                 scale = 35 if with_text else 100
                 ev = pipeline.research(cues, title, media, imported, terms, s, llm, token,
-                                       lambda p, m: progress(p * scale // 100, m), cancelled, glossary=store)
+                                       lambda p, m: progress(p * scale // 100, m), cancelled, glossary=store,
+                                       library=library, anisub_token=anisub)
                 partial(ev)
                 chosen, found = ev.terms, ev.media
             if with_text:
@@ -570,6 +587,8 @@ class MainWindow(QMainWindow):
         if ev.cost:
             parts.append(f"X maliyeti ≈ ${ev.cost:.2f}")
         text = f"{len(self.terms)} terim. Okunan yazı: " + (", ".join(parts) or "yok")
+        if ev.old:
+            text += ". Eski çeviri: " + ", ".join(f"{who} ({n} satır)" for who, n in ev.old.items())
         topics = "".join(f"<li>{escape(s)}: {escape(t)}</li>" for s, ts in ev.topics.items() for t in ts)
         warnings = "".join(f"<p>⚠ {escape(w)}</p>" for w in ev.warnings)
         self.message.setText(text)
@@ -600,6 +619,23 @@ class MainWindow(QMainWindow):
         self.terms = [t for i, t in enumerate(self.terms) if i not in rows]
         self._fill_terms()
         self._changed()
+
+    def import_old_subs(self):
+        """Dosyalar serinin adına kaydedilir, sonraki bölümlerde de kullanılır."""
+        if not self._current_title():
+            QMessageBox.information(self, "Anime adı gerekli", "Önce anime adını yaz. Eski çeviriler o seriye eklenir.")
+            return
+        exts = " ".join("*" + e for e in sorted(subs.SUB_EXTS | oldsubs.ARCHIVES))
+        names, _ = QFileDialog.getOpenFileNames(self, "Bu serinin eski Türkçe çevirileri", "", f"Altyazı ({exts})")
+        if not names:
+            return
+        try:
+            added = self.library.add_files(self._series(), names)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Dosya okunamadı", str(exc))
+            return
+        self.message.setText(f"{len(added)} eski çeviri eklendi ({sum(len(s.lines) for s in added)} satır). "
+                             "Saymak için terimleri araştır.")
 
     def import_posts(self):
         name, _ = QFileDialog.getOpenFileName(self, "Türkçe gönderi dosyası", "", "Metin veya CSV (*.txt *.csv)")
@@ -649,7 +685,7 @@ class MainWindow(QMainWindow):
         if t not in self._active_terms():
             return "saygı eki, aynen yazılır"
         text = t.status if t.status == MANUAL or not t.total else \
-            f"{t.status} ({t.counts.get(t.chosen, 0)}/{t.total})"
+            f"{t.status} ({t.evidence(t.chosen)}/{t.total})"
         return text + (" · önceki bölüm" if t.saved else "")
 
     def _pick(self, term: Term, value: str):
@@ -674,10 +710,11 @@ class MainWindow(QMainWindow):
         t = self.terms[rows[0]]
         html = [f"<b>{escape(t.source)}</b> {escape(t.note)}<br><br>"]
         if t.counts:
-            html.append("<table cellpadding=3><tr><th align=left>Karşılık</th><th>Türkçe</th><th>Diğer dil</th></tr>")
-            for v in sorted(t.counts, key=t.counts.get, reverse=True):
-                html.append(f"<tr><td>{escape(v)}</td><td align=right>{t.counts[v]}</td>"
-                            f"<td align=right>{t.foreign.get(v, 0)}</td></tr>")
+            html.append("<table cellpadding=3><tr><th align=left>Karşılık</th><th>İzleyici</th><th>Eski çeviri</th>"
+                        "<th>Diğer dil</th></tr>")
+            for v in sorted(t.counts, key=t.evidence, reverse=True):
+                cells = (t.counts[v], t.old.get(v, 0) if t.old else "-", t.foreign.get(v, 0))
+                html.append(f"<tr><td>{escape(v)}</td>" + "".join(f"<td align=right>{c}</td>" for c in cells) + "</tr>")
             html.append("</table>")
         if t.status == WEAK:
             html.append("<p>Türkçe kullanım az, bu yüzden LLM önerisi seçildi. Kontrol et.</p>")
@@ -907,6 +944,8 @@ class MainWindow(QMainWindow):
 
     def open_settings(self):
         SettingsDialog(self.settings, self).exec()
+        self.player.look = self.settings.look()
+        self.player.refresh()
         self._fill_terms()  # saygı eki ayarı terim listesini ve kontrolü değiştirir
         self._check()
 
@@ -914,13 +953,16 @@ class MainWindow(QMainWindow):
         if self.dirty and not self._ask("Çıkış", "Kaydetmediğin değişiklikler var. Yine de çıkılsın mı?"):
             event.ignore()
             return
-        if self.worker:
-            if not self.dirty and not self._ask("Çıkış", "Süren iş durdurulacak. Çıkılsın mı?"):
+        running = [w for w in (self, *self.findChildren(export.VideoDialog)) if w.worker]
+        if running:
+            asked = self.dirty and running == [self]  # yukarıda zaten soruldu
+            if not asked and not self._ask("Çıkış", "Süren iş durdurulacak. Çıkılsın mı?"):
                 event.ignore()
                 return
-            self.worker.requestInterruption()
             self.hide()  # sıradaki istek bitene kadar pencere donuk görünmesin
-            self.worker.wait()
+            for w in running:
+                w.worker.requestInterruption()
+                w.worker.wait()
         self.player.load("")
         self._clear_autosave()
         event.accept()

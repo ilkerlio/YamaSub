@@ -53,7 +53,7 @@ class FakeGemini(FakeHTTP):
         return self.answer(json.loads(kw["json"]["messages"][1]["content"]))
 
     def llm(self, *models, **kw):
-        llm = LLM(URL, models[0], "k", self, self.sleep, models[1:], **kw)
+        llm = LLM(URL, models[0], "k", self, self.sleep, models[1:], clock=lambda: self.now, **kw)
         llm.notes = []
         llm.on_wait = llm.notes.append
         return llm
@@ -71,13 +71,21 @@ def test_spent_daily_quota_switches_without_waiting():
     assert llm.notes == ["flash: günlük istek hakkı doldu (20 istek). lite deneniyor…"]
 
 
-def test_minute_limit_waits_and_keeps_the_better_model():
+def test_minute_limit_rotates_between_the_good_models():
     server = FakeGemini(FREE, latency=1)
-    llm = server.llm("flash", "lite")
+    llm = server.llm("flash", "flash2", "lite")
+    for _ in range(9):
+        llm.json("s", '{"lines": []}')
+    assert (len(server.log["flash"]), len(server.log["flash2"]), len(server.log["lite"])) == (5, 4, 0)
+    assert server.now == 9 and "dakikalık sınır doldu" in llm.notes[0]  # hiç beklenmedi
+
+
+def test_minute_limit_of_a_single_model_waits_as_long_as_google_says():
+    server = FakeGemini(FREE, latency=1)
+    llm = server.llm("flash")
     for _ in range(7):
         llm.json("s", '{"lines": []}')
-    assert llm.model == "flash" and len(server.log["flash"]) == 7 and 55 < server.now < 75
-    assert any("dakikalık sınır doldu" in n for n in llm.notes)
+    assert len(server.log["flash"]) == 7 and 55 < server.now < 80
 
 
 def test_everything_spent_fails_at_once_and_says_when_to_return():
@@ -107,7 +115,7 @@ def test_hopeless_limits_are_not_retried(body, expected):
 def test_unclear_limit_is_treated_as_temporary(body):
     waits = []
     http = FakeHTTP([Reply(429, body), chat({"a": 1})])
-    assert LLM(URL, "a", "k", http, waits.append).json("s", "u") == {"a": 1} and sum(waits) == 4
+    assert LLM(URL, "a", "k", http, waits.append).json("s", "u") == {"a": 1} and 8 <= sum(waits) < 11
 
 
 @pytest.mark.parametrize("local,expected", [
@@ -172,7 +180,7 @@ def test_cut_off_answers_shrink_the_batch():
 def test_settings_from_the_previous_version_get_the_longer_fallback_list(tmp_path, monkeypatch):
     monkeypatch.setenv("APPDATA", str(tmp_path))
     config.save(config.Settings(fallback_models="gemini-3.6-flash, gemini-3.5-flash-lite", llm_model="benimki"))
-    assert config.load().fallbacks()[-1] == "gemini-3.1-flash-lite" and config.load().llm_model == "benimki"
+    assert config.load().fallbacks()[-1] == "gemma-4-31b-it" and config.load().llm_model == "benimki"
     config.save(config.Settings(fallback_models=""))
     assert config.load().fallbacks() == []
 
@@ -227,7 +235,7 @@ def test_stopping_during_the_last_check_loses_nothing(tmp_path, heard):
 
 def test_command_line_stops_at_the_quota_and_continues_next_day(tmp_path, heard, monkeypatch, capsys):
     monkeypatch.setenv("APPDATA", str(tmp_path / "ayar"))
-    monkeypatch.setattr(config, "get_secret", lambda name: "k")
+    monkeypatch.setattr(config, "get_secret", lambda name: "k" if name == "llm_key" else "")
     config.save(config.Settings(**OFFLINE, llm_model="flash", fallback_models=""))
     files = [str(tmp_path / f"b{n}.mkv") for n in (1, 2, 3)]
     server = FakeGemini({"flash": (5, 20)}, {"flash": 13}, answer=answer)  # 7 istek: bir buçuk bölüm
@@ -238,4 +246,4 @@ def test_command_line_stops_at_the_quota_and_continues_next_day(tmp_path, heard,
     server.log["flash"].clear()
     assert cli.main(["cevir", *files, "--anime", "Örnek"]) == 0
     assert heard == files and "zaten çevrilmiş: b1.mkv" in capsys.readouterr().out
-    assert sorted(p.name for p in tmp_path.glob("b*")) == ["b1.tr.srt", "b2.tr.srt", "b3.tr.srt"]
+    assert sorted(p.name for p in tmp_path.glob("b*")) == ["b1.tr.ass", "b2.tr.ass", "b3.tr.ass"]
