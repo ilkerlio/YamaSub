@@ -10,12 +10,13 @@ def check() -> int:
     import keyring  # noqa: F401
     import numpy as np
     from faster_whisper import WhisperModel  # noqa: F401
-    from faster_whisper.vad import get_speech_timestamps
     from PySide6.QtMultimedia import QMediaPlayer  # noqa: F401
 
-    from altyazi import style, upscale
+    from altyazi import romaji, style, upscale, vocals, voices
 
-    get_speech_timestamps(np.zeros(16000, dtype=np.float32))
+    second = np.random.default_rng(0).normal(0, 0.01, 16000).astype(np.float32)
+    assert vocals.isolate(second).shape == second.shape and voices.voice(second).shape == (192,)
+    assert voices.listen(second).regions() == [] and romaji.romanize("これは見本") == "Kore wa mihon"
     subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-version"], check=True, capture_output=True)
     for kind in upscale.KINDS.values():
         scale = min(kind.files)

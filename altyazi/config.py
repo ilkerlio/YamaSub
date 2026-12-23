@@ -7,7 +7,7 @@ import os
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
-from .style import Look
+from .style import Look, SongLook
 
 SERVICE = "AltyaziAsistani"
 # Kasadaki ad -> kasa yoksa bakılacak ortam değişkeni
@@ -49,6 +49,14 @@ class Settings:
     outline: float = Look.outline
     blur: float = Look.blur
     bottom_margin: int = Look.margin
+    # Opening ve ending yazısı
+    songs: bool = True  # şarkıları bul, üstte Latin harfli sözü, altta çevirisini yaz
+    song_font: str = SongLook.font
+    song_size: int = SongLook.size
+    song_color: str = SongLook.color
+    song_edge: str = SongLook.edge
+    song_outline: float = SongLook.outline
+    song_margin: int = SongLook.margin
     subtitle_format: str = "ass"  # videodan çıkan altyazı: ass font ve boyutu taşır, srt taşımaz
     # Video oluşturma penceresindeki son seçimler
     video_mode: str = "burn"
@@ -58,7 +66,9 @@ class Settings:
     extra_prompt: str = ""
 
     def look(self) -> Look:
-        return Look(self.font, self.font_size, self.letter_spacing, self.outline, self.blur, self.bottom_margin)
+        song = SongLook(self.song_font, self.song_size, self.song_color, self.song_edge, self.song_outline,
+                        self.song_margin)
+        return Look(self.font, self.font_size, self.letter_spacing, self.outline, self.blur, self.bottom_margin, song)
 
     def fallbacks(self) -> list[str]:
         return [m.strip() for m in self.fallback_models.split(",") if m.strip()]
@@ -79,6 +89,10 @@ def glossary_path() -> Path:
 
 def old_subs_path() -> Path:
     return config_path().with_name("eski-ceviriler")
+
+
+def songs_path() -> Path:
+    return config_path().with_name("sarkilar")
 
 
 def engine_path() -> Path:

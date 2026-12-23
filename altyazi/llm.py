@@ -34,6 +34,10 @@ class BadAnswer(LLMError):
     """Yanıt JSON değil. Çoğunlukla uzun yanıt yarıda kesildiği için olur, daha az satırla yeniden istenebilir."""
 
 
+class Refused(BadAnswer):
+    """Model boş yanıt verdi. Çoğunlukla parçadaki tek bir satırı içerik kuralı yüzünden reddettiği için olur."""
+
+
 class _Trouble(Exception):
     """Bu modelden yanıt alınamadı.
 
@@ -166,6 +170,11 @@ class LLM:
         best = min(alive, key=lambda r: left[id(r)] + (HOLD if r.weak else 0))
         return best, left[id(best)]
 
+    def sidestep(self) -> None:
+        """Sıradaki istek başka modele gitsin. Bir modelin reddettiği satırı diğeri çevirebiliyor."""
+        if any(r is not self.current and not r.dead for r in self.routes) and not self.one_model:
+            self.current.ready = self.clock() + HOLD + 20
+
     def _pause(self, seconds: float, route: Route) -> None:
         """Beklerken durdurma isteğini de dinler."""
         self.on_wait(f"{route.model}: {route.reason}, {seconds:.0f} sn sonra yeniden denenecek…")
@@ -247,7 +256,10 @@ class LLM:
         try:
             data = r.json()
             self.tokens += int((data.get("usage") or {}).get("total_tokens") or 0)
-            return parse_json(data["choices"][0]["message"]["content"])
+            content = data["choices"][0]["message"].get("content")
+            if not (content or "").strip():
+                raise Refused("LLM boş yanıt verdi.")
+            return parse_json(content)
         except (KeyError, IndexError, TypeError, ValueError, AttributeError):
             raise BadAnswer("LLM yanıt vermedi: yanıt geçerli JSON değildi.") from None
 

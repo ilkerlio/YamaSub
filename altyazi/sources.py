@@ -37,6 +37,7 @@ class Media:
     id: int
     titles: list[str]
     names: list[tuple[str, str]] = field(default_factory=list)  # (Latin, özgün)
+    mal: int = 0  # MyAnimeList numarası, AniSkip bunu kullanıyor
 
 
 # --- X ---------------------------------------------------------------------
@@ -89,6 +90,7 @@ MEDIA_QUERY = """
 query ($search: String) {
   Media(search: $search, type: ANIME) {
     id
+    idMal
     title { romaji english native }
     characters(sort: [FAVOURITES_DESC], perPage: 25) { nodes { name { full native } } }
   }
@@ -127,7 +129,7 @@ def anilist_media(title: str, http=requests) -> Media:
     m = _anilist(MEDIA_QUERY, {"search": title}, http)["Media"]
     titles = [t for t in (m["title"]["english"], m["title"]["romaji"], m["title"]["native"]) if t]
     names = [(n["name"]["full"] or "", n["name"]["native"] or "") for n in m["characters"]["nodes"]]
-    return Media(m["id"], titles, names)
+    return Media(m["id"], titles, names, m.get("idMal") or 0)
 
 
 def _clean(text: str | None) -> str:

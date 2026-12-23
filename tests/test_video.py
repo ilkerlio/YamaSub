@@ -108,6 +108,16 @@ def test_separate_track_keeps_the_video_untouched(clip, tmp_path):
     assert all((a[1] == b[1]).all() for a, b in zip(frames(clip), frames(tmp_path / "a.mkv")))
 
 
+def test_song_is_burned_at_the_top_and_bottom_and_brings_its_font(clip, tmp_path):
+    doc = Document([Cue(0, 5000, "これは見本", "Örnek yazı", song="op", romaji="Kore wa mihon")])
+    plain = frames(clip)[12][1].astype(int)
+    make(clip, tmp_path / "a.mp4", doc=doc)
+    change = np.abs(frames(tmp_path / "a.mp4")[12][1].astype(int) - plain) > 60
+    assert change[:12].any() and change[-12:].any() and not change[30:60].any()
+    video.make(video.Job(str(clip), str(tmp_path / "b.mkv"), mode=video.TRACK), doc, Look(), quiet, never)
+    assert [k[0] for k in streams(tmp_path / "b.mkv")].count("attachment") == 2
+
+
 def test_impossible_requests_are_explained(clip, tmp_path):
     with pytest.raises(video.VideoError, match=".mkv olmalı"):
         make(clip, tmp_path / "a.mp4", video.TRACK)

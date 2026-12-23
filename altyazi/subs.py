@@ -10,7 +10,8 @@ from pathlib import Path
 import pysubs2
 
 from . import style
-from .style import Look
+from .romaji import only_english
+from .style import SONG_BOTTOM, SONG_TOP, Look
 
 SUB_EXTS = {".srt", ".ass", ".ssa", ".vtt"}
 MEDIA_EXTS = {".mkv", ".mp4", ".webm", ".avi", ".mov", ".m4v", ".ts", ".mp3", ".wav", ".m4a", ".flac", ".ogg"}
@@ -28,12 +29,15 @@ class Cue:
     source: str
     target: str = ""
     event: int = -1  # asıl dosyadaki satırın sırası, stil ve konumu korumak için
+    song: str = ""  # şarkı sözüyse "op" (opening) veya "ed" (ending)
+    romaji: str = ""  # şarkı sözünün Latin harfli yazımı, ekranın üstünde görünür
 
 
 @dataclass
 class Document:
     cues: list[Cue] = field(default_factory=list)
     original: pysubs2.SSAFile | None = None
+    gaps: list[tuple[int, int]] = field(default_factory=list)  # ses var ama yazısı çıkmadı, ms
 
 
 def _read(path: Path) -> pysubs2.SSAFile:
@@ -66,17 +70,57 @@ def load(path: str | Path) -> Document:
     return document_from(_read(Path(path)))
 
 
+def dialog(text: str) -> list[str]:
+    """İki kişinin alt alta yazılmış sözleri, tireleri olmadan. Tek kişiyse tek elemanlı liste."""
+    parts = [line.strip() for line in text.split("\n") if line.strip()]
+    if len(parts) > 1 and all(re.match(r"[-–—]", p) for p in parts):
+        return [p.lstrip("-–— ") for p in parts]
+    return [text]
+
+
+def song_lines(cue: Cue) -> tuple[str, str]:
+    """Şarkı sözünün ekrandaki üst ve alt yazısı. Baştan sona İngilizce olan satır yalnızca üstte görünür."""
+    top, bottom = cue.romaji or cue.source, cue.target.strip()
+    return top, "" if only_english(cue.source) and bottom in ("", cue.source.strip()) else bottom
+
+
+_ABOVE = "\u2063"  # görünmez işaret: bu yazı ekranın üstünde duracak
+
+
+def _place_above(path: Path) -> None:
+    """pysubs2 .srt ve .vtt yazarken konumu atıyor, işaretli satırlara sonradan eklenir."""
+    text = path.read_text(encoding="utf-8")
+    if _ABOVE in text:
+        text = re.sub(rf"(-->[^\n]*)\n{_ABOVE}", r"\1 line:5%\n", text) if path.suffix.lower() == ".vtt" else \
+            text.replace(_ABOVE, "{\\an8}")
+        path.write_text(text, encoding="utf-8", newline="\n")
+
+
+def _song_events(cue: Cue, ext: str) -> list[pysubs2.SSAEvent]:
+    out = []
+    for text, name in zip(song_lines(cue), (SONG_TOP, SONG_BOTTOM)):
+        if text:
+            above = _ABOVE if name == SONG_TOP and ext != ".ass" else ""
+            out.append(pysubs2.SSAEvent(cue.start, cue.end, above + text.replace("\n", r"\N"), style=name))
+    return out
+
+
 def save(doc: Document, path: str | Path, bilingual: bool = False, look: Look | None = None) -> int:
     """Dosyayı yazar, çevrilmediği için kaynak diliyle yazılan satır sayısını döner.
 
     look: .ass dosyasındaki font ve boyut. .srt ve .vtt görünüm bilgisi taşıyamaz.
     """
+    ext = Path(path).suffix.lower()
     ssa = copy.deepcopy(doc.original) if doc.original else pysubs2.SSAFile()
     events = ssa.events
     kept = [ev for ev in events if not _is_speech(ev)]  # yorumlar ve çizimler aynen kalır
     missing = 0
     for cue in doc.cues:
         text = cue.target.strip()
+        if cue.song:
+            missing += not text and not only_english(cue.source)
+            kept += _song_events(cue, ext)
+            continue
         if not text:
             missing += 1
             text = cue.source
@@ -88,9 +132,11 @@ def save(doc: Document, path: str | Path, bilingual: bool = False, look: Look | 
         ev.start, ev.end = cue.start, cue.end
         kept.append(ev)
     ssa.events = sorted(kept, key=lambda ev: (ev.start, ev.end))
-    if look and Path(path).suffix.lower() == ".ass":
+    if look and ext == ".ass":
         style.apply(ssa, look)
     ssa.save(str(path), encoding="utf-8")
+    if ext != ".ass":
+        _place_above(Path(path))
     return missing
 
 
@@ -103,8 +149,9 @@ def merge(cues: list[Cue], first: int, last: int) -> None:
         return
     joiner = "" if re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", group[0].source) else " "
     cues[first:last + 1] = [Cue(group[0].start, max(c.end for c in group),
-                                joiner.join(c.source for c in group),
-                                " ".join(c.target for c in group if c.target), group[0].event)]
+                                joiner.join(" ".join(dialog(c.source)) for c in group),
+                                " ".join(" ".join(dialog(c.target)) for c in group if c.target), group[0].event,
+                                group[0].song, " ".join(c.romaji for c in group if c.romaji))]
 
 
 def _halve(text: str) -> tuple[str, str]:
@@ -120,12 +167,13 @@ def _halve(text: str) -> tuple[str, str]:
 def split(cues: list[Cue], i: int) -> None:
     """Satırı ikiye böler, süreyi metin uzunluğuna göre paylaştırır."""
     c = cues[i]
-    (s1, s2), (t1, t2) = _halve(c.source), _halve(c.target)
+    (s1, s2), (t1, t2) = [tuple(p) if len(p := dialog(text)) == 2 else _halve(text) for text in (c.source, c.target)]
     if not s2 and not t2:
         return
     ratio = len(s1) / max(1, len(s1) + len(s2)) if s2 else 0.5
     mid = c.start + int((c.end - c.start) * ratio)
-    cues[i:i + 1] = [Cue(c.start, mid, s1, t1, c.event), Cue(mid, c.end, s2, t2, c.event)]
+    r1, r2 = _halve(c.romaji)
+    cues[i:i + 1] = [Cue(c.start, mid, s1, t1, c.event, c.song, r1), Cue(mid, c.end, s2, t2, c.event, c.song, r2)]
 
 
 def shift(cues: list[Cue], ms: int) -> None:

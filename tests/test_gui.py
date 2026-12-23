@@ -13,7 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 QtWidgets = pytest.importorskip("PySide6.QtWidgets")
 from PySide6.QtCore import QEventLoop, QTimer  # noqa: E402
 
-from altyazi import config, evaluate, project, sources, subs, video  # noqa: E402
+from altyazi import config, evaluate, pipeline, project, songs, sources, subs, video  # noqa: E402
 from altyazi.gui import dialogs, export, window  # noqa: E402
 from altyazi.llm import LLM  # noqa: E402
 
@@ -469,3 +469,105 @@ def test_closing_the_program_stops_the_video_job(app, small_video, monkeypatch):
     monkeypatch.setattr(window.QMessageBox, "question", lambda *a: QtWidgets.QMessageBox.Yes)
     assert w.close() and d.worker.isFinished()
     assert sorted(p.name for p in small_video.parent.glob("bolum*")) == ["bolum.mkv", "bolum.srt"]
+
+
+# --- 1.4.0: iki kişi, şarkılar, yazısı çıkmayan konuşmalar ---
+
+def open_mixed(w, monkeypatch, tmp_path, gaps=()):
+    """Ses tanımanın döndüreceği türden bir belge: iki kişilik satır, opening ve yazısız kalan bir yer."""
+    cues = [subs.Cue(0, 2000, "逃げない。仲間がいるからな。"), subs.Cue(2000, 4500, "-元気？\n-うん。"),
+            subs.Cue(5000, 9000, "これは見本の文字です", song="op", romaji="Kore wa mihon no moji desu"),
+            subs.Cue(9000, 12000, "Test line only", song="op", romaji="Test line only")]
+    video_path = tmp_path / "bolum.mp4"
+    video_path.write_bytes((EXAMPLES / "ornek.mp4").read_bytes())
+    monkeypatch.setattr(pipeline, "open_document", lambda *a: (None, subs.Document(cues, gaps=list(gaps))))
+    w.load_path(video_path)
+    wait(lambda: w.worker)
+    return cues
+
+
+def test_songs_and_dialogs_in_the_window(app, tmp_path, monkeypatch):
+    w = app
+    LINES.update({"元気？": "İyi misin?", "うん。": "Evet.", "これは見本の文字です": "Bu yalnızca örnek bir yazı"})
+    open_mixed(w, monkeypatch, tmp_path)
+    assert "Opening" in w.message.text()
+    assert w.cue_table.item(2, 0).text().startswith("♪") and w.cue_table.item(2, 1).text() == \
+        "Kore wa mihon no moji desu\nこれは見本の文字です"
+    w.run_translate()
+    wait(lambda: w.worker)
+    assert [c.target for c in w.doc.cues[1:]] == ["-İyi misin?\n-Evet.", "Bu yalnızca örnek bir yazı", "Test line only"]
+    assert not any("satır" in w.issues.item(i).text() and "Çevrilmemiş" in w.issues.item(i).text() for i in range(w.issues.count()))
+    w._go_to(2)
+    wait(lambda: w.player.row != 2)
+    shot(w, "sarki")
+
+    # Latin harflisi elle düzeltilir, Japoncası değişirse yeniden yazılır
+    w.cue_table.item(2, 1).setText("Kore wa mihon no MOJI desu\nこれは見本の文字です")
+    assert w.doc.cues[2].romaji == "Kore wa mihon no MOJI desu" and w.doc.cues[2].source == "これは見本の文字です"
+    w.cue_table.item(2, 1).setText("Kore wa mihon no MOJI desu\nこれは見本の歌です")
+    assert w.doc.cues[2].romaji == "Kore wa mihon no uta desu"
+    monkeypatch.setattr(window.QFileDialog, "getSaveFileName", lambda *a: (str(tmp_path / "a.ass"), ""))
+    w.export()
+    assert "Sarki Ust" in (tmp_path / "a.ass").read_text(encoding="utf-8")
+
+
+def test_mark_selected_rows_as_a_song(app, tmp_path, monkeypatch):
+    w = app
+    open_mixed(w, monkeypatch, tmp_path)
+    w.cue_table.selectRow(2)
+    w.unmark_song()
+    assert not w.doc.cues[2].song and w.doc.cues[3].song
+    heard, shown = [], []
+
+    def listen(path, model, language, start, end, kind, progress, cancelled):
+        heard.append((Path(path).name, start, kind))
+        return songs.make_cues([(5000, 8000, "これは見本の餅です"), (8000, 12000, "二番目の業")], kind)
+    monkeypatch.setattr(window.asr, "transcribe_song", listen)
+
+    def answer(d):
+        shown.append((d.listen.isChecked(), d.span()))
+        d.lyrics.setPlainText("これは見本の文字です\n二番目の行")
+        shot(d, "sarki-penceresi")
+        return QtWidgets.QDialog.Accepted
+    monkeypatch.setattr(window.SongDialog, "exec", answer)
+    w.doc.cues[3].song = ""
+    w.cue_table.selectRow(2)
+    w.mark_song()
+    wait(lambda: w.worker)
+    assert shown == [(True, (5000, 95000))] and heard == [("bolum.mp4", 5.0, "op")]  # tek satır: 90 saniye önerilir
+    assert [(c.source, c.song) for c in w.doc.cues[2:]] == [("これは見本の文字です", "op"), ("二番目の行", "op")]
+    assert "Çevir" in w.message.text()
+    w.undo()
+    assert len(w.doc.cues) == 4 and not w.doc.cues[2].song
+
+
+def test_speech_without_text_is_listed_and_can_be_filled(app, tmp_path, monkeypatch):
+    w = app
+    open_mixed(w, monkeypatch, tmp_path, gaps=[(13000, 14500), (100, 1500)])
+    assert w.issues.count() == 1 and "yazı çıkmadı" in w.issues.item(0).text() and w.tabs.tabText(1) == "Kontrol (1)"
+    w._issue_clicked(w.issues.item(0))
+    wait(lambda: w.player.player.position() < 12400)
+    assert w.player.b_play.text() == "Duraklat"  # orası çalıyor
+    w._issue_opened(w.issues.item(0))
+    w.player.toggle()
+    added = w.doc.cues[-1]
+    assert (added.start, added.end, added.source) == (13000, 14500, "")
+    w.cue_table.item(4, 2).setText("Bekle!")
+    w._check()
+    assert added.target == "Bekle!" and not any("yazı çıkmadı" in w.issues.item(i).text() for i in range(w.issues.count()))
+
+
+def test_song_settings_are_saved(app):
+    w = app
+    d = dialogs.SettingsDialog(w.settings, w)
+    d.song_size.setValue(80)
+    d.song_color.set_color("#112233")
+    d.songs.setChecked(False)
+    tabs = d.findChild(QtWidgets.QTabWidget)
+    tabs.setCurrentIndex(tabs.count() - 1)
+    d.show()
+    shot(d, "sarki-ayarlari")
+    d.store()
+    look = config.load().look().song
+    assert (look.size, look.color, config.load().songs) == (80, "#112233", False)
+

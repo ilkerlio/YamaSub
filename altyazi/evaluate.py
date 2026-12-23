@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable
 
 from .honorifics import Honorifics
@@ -93,7 +93,7 @@ def compare(llm: LLM, cues: list[Cue], terms: list[Term], media: Media | None, t
     llm.one_model = True  # iki çeviri farklı modellerle yapılırsa karşılaştırma anlamsız olur
     result, before = Result(), llm.tokens
     for step, (name, glossary) in enumerate((("Sözlüksüz", []), ("Sözlüklü", terms))):
-        blank = [Cue(c.start, c.end, c.source) for c in cues]  # eski çeviri bağlama sızmasın
+        blank = [replace(c, target="") for c in cues]  # eski çeviri bağlama sızmasın
         done = translate(llm, blank, glossary, media, title,
                          lambda p, m, s=step, n=name: progress(s * 50 + p // 2, f"[{n}] {m}"), cancelled, extra=extra,
                          honorifics=honorifics)

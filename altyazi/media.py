@@ -82,6 +82,15 @@ def load_audio(path: str, track: Track, progress: Callable[[int, str], None] = l
     return np.concatenate(chunks).astype(np.float32) / 32768.0
 
 
+def chapters(path: str) -> tuple[list[tuple[float, float, str]], float]:
+    """Videonun bölüm işaretleri (başlangıç, bitiş, ad) ve toplam süre, saniye."""
+    with av.open(path) as box:
+        total = (box.duration or 0) / av.time_base
+        found = box.chapters() if hasattr(box, "chapters") else []
+        return [(float(c["start"] * c["time_base"]), float(c["end"] * c["time_base"]),
+                 (c.get("metadata") or {}).get("title", "")) for c in found], total
+
+
 def extract_subtitle(path: str, track: Track) -> Document:
     """Videoya gömülü metin altyazıyı okur."""
     ssa = pysubs2.SSAFile()

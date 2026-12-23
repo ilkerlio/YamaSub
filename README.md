@@ -6,9 +6,15 @@ ne yazdığını, eski Türkçe çevirilerin ne kullandığını sayarak seçer.
 
 ![Ana ekran](belgeler/ana-ekran.png)
 
+![Opening yazısı ve iki kişilik satır](belgeler/satirlar.png)
+
 ## Özellikler
 
-- **Ses tanıma:** Whisper ile zamanlı Japonca altyazı. Çok dilli videoda doğru ses parçasını seçer.
+- **Ses tanıma:** Whisper ile zamanlı Japonca altyazı. Müziği kısıp dinler, yazısı çıkmayan konuşmaya ikinci kez bakar.
+  Çok dilli videoda doğru ses parçasını seçer.
+- **İki kişi konuşurken:** Kişileri sesinden ayırır. Araları kısaysa aynı altyazıda "-" ile alt alta, uzunsa ayrı
+  altyazıda yazar.
+- **Opening ve ending:** Üstte Latin harfli sözü, altta Türkçesi. İngilizce sözler çevrilmeden kalır.
 - **Terim araştırma:** DonanımHaber, Kayıp Rıhtım, Techolay, AniList ve isteğe bağlı X verisi.
 - **Eski çeviriler:** AniSub'daki insan çevirisi Türkçe altyazılarda ve kendi dosyalarında terimlerin kullanımını sayar.
 - **Çeviri:** Sözlüğe bağlı LLM çevirisi, ardından hatalı satırlar için otomatik düzeltme turu.
@@ -17,7 +23,8 @@ ne yazdığını, eski Türkçe çevirilerin ne kullandığını sayarak seçer.
   geri döner.
 - **Görünüm:** Font ve boyut .ass dosyasına yazılır, font dosyanın içine gömülür. Önizleme aynısını gösterir.
 - **Video çıktısı:** Altyazıyı görüntüye gömer ya da ayrı parça olarak ekler, istenirse AI ile 1080p'ye büyütür.
-- **Kontrol:** Eksik terim veya saygı eki, okuma hızı, uzun satır ve çevrilmemiş metin uyarıları.
+- **Kontrol:** Eksik terim veya saygı eki, okuma hızı, uzun satır, çevrilmemiş metin ve "ses var ama yazı çıkmadı"
+  uyarıları.
 - **Oynatıcı:** Altyazıyı videonun üstünde gösterir, çalan satırı takip eder.
 - **Seri hafızası:** Bir bölümde verilen terim kararı sonraki bölümlerde korunur.
 - **Toplu işlem, proje kaydı, geri alma, otomatik kurtarma** ve değerlendirme raporu.
@@ -25,7 +32,9 @@ ne yazdığını, eski Türkçe çevirilerin ne kullandığını sayarak seçer.
 ## Nasıl çalışır?
 
 ```
-Video ──> ses parçası seçimi ──> Whisper ──> özgün satırlar ──┐
+Video ──> ses parçası ──> opening / ending yeri ──────────────┐
+   │          └──> müziği kıs ──> konuşma yerleri ──> Whisper ─┤
+   │                                 kişileri ayır ──> satırlar ┤
    └────> gömülü altyazı (istenirse) ─────────────────────────┤
                                                               ▼
 AniList (adlar, forum) ─────────────────────────> LLM: terim adayları
@@ -89,6 +98,24 @@ Elindeki dosyaları **Terimler > Eski Türkçe çeviri ekle** ile ver (.srt, .as
 3. **Kontrol** sekmesindeki satırlara bak, düzelt.
 4. **Altyazıyı kaydet** veya **Dosya > Video oluştur**.
 
+Kontrol sekmesindeki "ses var ama yazı çıkmadı" satırına tıklayınca orası çalar, çift tıklayınca oraya boş satır eklenir.
+
+### Opening ve ending
+
+Program şarkının yerini sırayla şuralardan bulur:
+
+1. Önceki bölümlerle birebir aynı olan ses. Düzelttiğin sözler de sonraki bölüme hazır gelir.
+2. Videodaki bölüm işaretleri (MKV chapter).
+3. İzleyicilerin zamanları işaretlediği [AniSkip](https://api.aniskip.com/api-docs). Bunun için anime adını videoyu açmadan
+   önce yaz, dosya adında da bölüm sayısı olsun.
+
+Bulamazsa şarkının ilk satırını seçip **Satır > Opening veya ending olarak işaretle**'ye bas. Sözler ses tanımadan
+gelir ve şarkıda yanlış duyma sık olur. Doğru sözler elindeyse aynı pencereye yapıştır (Japonca ya da Latin harfli),
+program zamanları kendisi eşler. Sözler internetten indirilmez.
+
+Font, boyut ve renk **Ayarlar > Şarkılar** sekmesinde. Başka bir font istersen bilgisayarına kurup listeden seç, o da
+altyazı dosyasının içine gömülür.
+
 ### Video oluşturma ve 1080p
 
 | Model | Ne yapar | Ne zaman |
@@ -124,6 +151,20 @@ uydurma ad ekledi, `base` satır atladı. Bu yüzden özellik varsayılan olarak
 
 Örnek küçük ve kayıtlar haber/okuma tarzında: anime sesinde (müzik, bağırma) hata daha yüksek olur.
 
+1.4.0'da ses tanıma yeniden kuruldu. Aşağıdaki test, 12 ayrı sesle (VOICEVOX) seslendirilmiş 108 kısa replikten oluşuyor,
+aralar 0,03 ile 3 saniye arasında. Ayar yaparken bu diyalog kullanılmadı:
+
+| Ses | Hiç yazılmayan replik, 1.3.0 → 1.4.0 | İki kişiyi birleştiren altyazı, 1.3.0 → 1.4.0 |
+|---|---|---|
+| Müziksiz | 2 → 1 | 44 satırın 30'u → 103 satırın 0'ı |
+| Müzik konuşmadan 5 dB kısık | 7 → 1 | 43 satırın 30'u → 101 satırın 0'ı |
+| Müzik konuşmadan 3 dB yüksek | 46 → 4 | 33 satırın 17'si → 98 satırın 2'si |
+
+"-" ile ayrılan 62 satırın 1'inde aslında tek kişi konuşuyordu. Sesler yapay ve replikler rastgele sıralı olduğu için
+gerçek bölümde sonuç farklı çıkabilir. Tek kişinin okuduğu beş gerçek kayıtta ise iyileşme yok: müziksiz ikisi de %4,5,
+yüksek müzikte 1.3.0 %6,1, 1.4.0 %7,1 hata yaptı. Süre müziksiz bölümde yaklaşık %10 uzadı. Yüksek müzikte iki katını
+geçti, çünkü eski sürüm o konuşmaların yarısını hiç dinlemiyordu.
+
 Saygı eki tespiti, [BSD](https://github.com/tsuruoka-lab/BSD) derlemindeki 24 bin iş diyaloğu cümlesinde:
 rastgele seçilen 100 tespitin 100'ü gerçekten kişi adıydı, İngilizcesinde Mr, Ms veya -san geçen 612 cümlenin
 588'inde ek bulundu. たくさん "çok", ちゃんと "düzgünce" ve 行くんだ "gidiyorum" gibi benzer sözler elenir.
@@ -153,11 +194,17 @@ tutarlılığını ve insan çevirisi verilirse chrF2 puanını raporlar.
 - X araması ücretlidir, program her aramadan önce üst sınırı gösterip sorar.
 - AniSub'a yalnızca uygulamalar için ayırdığı adresten, senin token'ınla bağlanır. Eski çevirilerin satırları
   çıktıya kopyalanmaz, yalnızca sayılır. LLM'e satırlar değil, sık geçen adların listesi gider.
+- AniSkip'e yalnızca serinin MyAnimeList numarası ve bölüm sayısı gider.
+- Bölümler arası şarkı hafızası için sesin kendisi değil, geri çevrilemeyen kısa bir izi ve senin düzelttiğin sözler
+  bilgisayarda saklanır (son 24 bölüm).
 - Yalnızca izleme hakkın olan içerikte kullan, telifli altyazıları depoya yükleme.
 
 ## Bilinen sınırlar
 
-- Şarkı, bağırma ve üst üste konuşmada ses tanıma hata yapar. Kimin konuştuğunu ayırt etmez.
+- Şarkı, bağırma ve üst üste konuşmada ses tanıma hata yapar.
+- Kişi ayrımı sese bakar: aynı karakter bir fısıldayıp bir bağırırsa iki kişi sanılabilir. Konuşanın adını yazmaz.
+- Kanjinin birden çok okunuşu varsa şarkının Latin harfli yazımı yanlış olabilir, satırda düzeltebilirsin.
+- Üstünde konuşma olan opening'ler otomatik işaretlenmez.
 - Mac'te ses tanıma işlemciyle çalışır.
 - Büyütmenin hızı henüz gerçek bir Mac'te ölçülmedi.
 - Eski çevirilerde Japonca aslı bulunmadığı için "arkadaş" gibi günlük sözlerin sayısı şişer, bunlar yarım sayılır.
@@ -172,7 +219,10 @@ tutarlılığını ve insan çevirisi verilirse chrF2 puanını raporlar.
 | Dosya | Görev |
 |---|---|
 | `pipeline.py` | Adımları sırayla çalıştırır |
-| `asr.py`, `media.py` | Ses tanıma, ses parçası ve gömülü altyazı |
+| `asr.py`, `media.py` | Ses tanıma, ses parçası, bölüm işaretleri ve gömülü altyazı |
+| `vocals.py`, `voices.py` | Müziği konuşmadan ayırma, konuşma yerleri, kişi ayrımı |
+| `lines.py` | Kelimelerden satır: cümle, nefes ve konuşan kişi sınırları |
+| `songs.py`, `romaji.py` | Opening ve ending'in yeri, ses izi, söz eşleme, Latin harfli yazım |
 | `models.py` | Ses modelini ilerleme göstererek, kaldığı yerden devam ederek indirir |
 | `forums.py`, `sources.py` | Forumlar, X, AniList, dosyadan içe aktarma |
 | `oldsubs.py` | Eski Türkçe çeviriler: AniSub, arşiv açma, sık geçen adlar |
@@ -189,6 +239,14 @@ Testler: `pip install -r requirements-dev.txt && pytest`
 
 ## Programla gelen parçalar
 
-[DINish](https://github.com/playbeing/dinish) (SIL OFL 1.1), [Real-ESRGAN animevideov3](https://github.com/xinntao/Real-ESRGAN)
-(BSD-3-Clause) ve [ArtCNN](https://github.com/Artoriuz/ArtCNN) (MIT). Lisansları `altyazi/fontlar` ve
-`altyazi/modeller` klasörlerinde.
+| Parça | Ne için | Lisans |
+|---|---|---|
+| [DINish](https://github.com/playbeing/dinish) | Konuşma fontu | SIL OFL 1.1 |
+| Altyazi Masal | Şarkı fontu. Vernon Adams'ın [Smythe](https://fonts.google.com/specimen/Smythe) fontunun genişletilip kalınlaştırılmış hâli | SIL OFL 1.1 |
+| [Spleeter](https://github.com/deezer/spleeter) | Müziği konuşmadan ayırma | MIT |
+| [pyannote segmentation 3.0](https://huggingface.co/pyannote/segmentation-3.0) | Konuşma yerleri ve kişi değişimi | MIT |
+| [3D-Speaker CAM++](https://github.com/modelscope/3D-Speaker) | İki repliği aynı kişi mi söylüyor? | Apache 2.0 |
+| [Real-ESRGAN animevideov3](https://github.com/xinntao/Real-ESRGAN) | Büyütme | BSD-3-Clause |
+| [ArtCNN](https://github.com/Artoriuz/ArtCNN) | Büyütme | MIT |
+
+Lisans metinleri `altyazi/fontlar` ve `altyazi/modeller` klasörlerinde.

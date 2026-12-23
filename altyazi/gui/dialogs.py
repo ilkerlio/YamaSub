@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QFontDatabase, QLinearGradient, QPainter, QPixmap
+from PySide6.QtCore import Qt, QTime
+from PySide6.QtGui import QColor, QFontDatabase, QIcon, QLinearGradient, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout,
+    QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSpinBox, QTableWidget,
-    QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
+    QTableWidgetItem, QTabWidget, QTimeEdit, QVBoxLayout, QWidget,
 )
 
 from .. import config, oldsubs, pipeline, subs, video
@@ -17,7 +17,8 @@ from ..forums import SITES
 from ..glossary import Glossary
 from ..llm import LLM, LLMError, QuotaError
 from ..sources import SourceError
-from ..style import BUNDLED, Look
+from ..songs import NAMES
+from ..style import BUNDLED, Look, SongLook
 from ..subs import Cancelled
 from . import caption
 from .worker import Worker
@@ -30,6 +31,32 @@ def _page(form: QFormLayout) -> QWidget:
     box.addLayout(form)
     box.addStretch()
     return page
+
+
+def _spin(low, high, step=0.5) -> QDoubleSpinBox:
+    return QDoubleSpinBox(minimum=low, maximum=high, singleStep=step, decimals=1)
+
+
+class _ColorButton(QPushButton):
+    """Seçili rengi gösteren, tıklanınca renk penceresini açan düğme."""
+
+    def __init__(self, on_change):
+        super().__init__()
+        self.on_change = on_change
+        self.clicked.connect(self._ask)
+
+    def set_color(self, code: str):
+        self.color = QColor(code).name()
+        swatch = QPixmap(32, 16)
+        swatch.fill(QColor(self.color))
+        self.setIcon(QIcon(swatch))
+        self.setText(self.color)
+
+    def _ask(self):
+        color = QColorDialog.getColor(QColor(self.color), self, "Renk seç")
+        if color.isValid():
+            self.set_color(color.name())
+            self.on_change()
 
 
 class SettingsDialog(QDialog):
@@ -138,6 +165,7 @@ class SettingsDialog(QDialog):
         form.addRow("Karar için en az Türkçe kullanım", self.min_mentions)
         tabs.addTab(_page(form), "Topluluk verisi")
         tabs.addTab(self._look_tab(settings), "Görünüm")
+        tabs.addTab(self._song_tab(settings), "Şarkılar")
 
         box = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         box.button(QDialogButtonBox.Save).setText("Kaydet")
@@ -153,10 +181,8 @@ class SettingsDialog(QDialog):
         self.font_name = QComboBox(editable=True)
         self.font_name.addItems([*BUNDLED, *QFontDatabase.families()])
 
-        def spin(low, high, step=0.5):
-            return QDoubleSpinBox(minimum=low, maximum=high, singleStep=step, decimals=1)
         self.font_size = QSpinBox(minimum=20, maximum=160)
-        self.spacing, self.outline, self.blur = spin(0, 20), spin(0, 12), spin(0, 20)
+        self.spacing, self.outline, self.blur = _spin(0, 20), _spin(0, 12), _spin(0, 20)
         self.margin = QSpinBox(minimum=0, maximum=500, singleStep=4)
         self.format = QComboBox()
         self.format.addItem(".ass (font ve boyut dosyada saklanır)", "ass")
@@ -189,7 +215,54 @@ class SettingsDialog(QDialog):
             w.setValue(value)
         self._draw_sample()
 
+    def _song_tab(self, settings: config.Settings) -> QWidget:
+        form = QFormLayout()
+        self.songs = QCheckBox("Opening ve ending'i bul: üstte Latin harfli sözü, altta Türkçesini yaz",
+                               checked=settings.songs)
+        self.song_font = QComboBox(editable=True)
+        self.song_font.addItems([*BUNDLED, *QFontDatabase.families()])
+        self.song_size = QSpinBox(minimum=20, maximum=200)
+        self.song_color, self.song_edge = _ColorButton(self._draw_song), _ColorButton(self._draw_song)
+        self.song_outline = _spin(0, 12)
+        self.song_margin = QSpinBox(minimum=0, maximum=400, singleStep=4)
+        reset = QPushButton("Varsayılana dön")
+        reset.clicked.connect(lambda: self._set_song_look(SongLook()))
+        self.song_sample = QLabel(alignment=Qt.AlignCenter)
+        form.addRow(self.songs)
+        for label, widget in (("Font", self.song_font), ("Boyut", self.song_size), ("Yazı rengi", self.song_color),
+                              ("Kenar rengi", self.song_edge), ("Kenar kalınlığı", self.song_outline),
+                              ("Üstten ve alttan boşluk", self.song_margin), ("", reset)):
+            form.addRow(label, widget)
+        form.addRow(QLabel("Şarkının yeri, videodaki bölüm işaretlerinden, AniSkip'ten veya önceki bölümle aynı olan "
+                           "sesten bulunur. Bulunamazsa satırlarını seçip Satır menüsünden işaretle.", wordWrap=True))
+        form.addRow(self.song_sample)
+        self._set_song_look(settings.look().song)
+        self.song_font.currentTextChanged.connect(self._draw_song)
+        for w in (self.song_size, self.song_outline, self.song_margin):
+            w.valueChanged.connect(self._draw_song)
+        return _page(form)
+
+    def _song_look(self) -> SongLook:
+        return SongLook(self.song_font.currentText().strip() or SongLook.font, self.song_size.value(),
+                        self.song_color.color, self.song_edge.color, self.song_outline.value(), self.song_margin.value())
+
+    def _set_song_look(self, look: SongLook):
+        self.song_color.set_color(look.color)
+        self.song_edge.set_color(look.edge)
+        self.song_font.setCurrentText(look.font)
+        for w, value in ((self.song_size, look.size), (self.song_outline, look.outline), (self.song_margin, look.margin)):
+            w.setValue(value)
+        self._draw_song()
+
+    def _draw_song(self, *_):
+        self._show_sample(self.song_sample, lambda w, h: caption.render_song(
+            "Kore wa mihon no moji desu", "Bu yalnızca örnek bir yazı", self._song_look(), w, h))
+
     def _draw_sample(self, *_):
+        self._show_sample(self.sample, lambda w, h: caption.render(
+            "Bugün rüzgâr arkadan esiyor.\nTam gökkuşağında gitme havası.", self._look(), w, h))
+
+    def _show_sample(self, label: QLabel, draw):
         """Açık ve koyu zeminde gerçek oranıyla örnek."""
         w, h, ratio = 496, 279, self.devicePixelRatioF()
         image = QPixmap(round(w * ratio), round(h * ratio))
@@ -198,11 +271,10 @@ class SettingsDialog(QDialog):
             shade.setColorAt(at, QColor(color))
         p = QPainter(image)
         p.fillRect(image.rect(), shade)
-        p.drawImage(0, 0, caption.render("Bugün rüzgâr arkadan esiyor.\nTam gökkuşağında gitme havası.", self._look(),
-                                         image.width(), image.height()))
+        p.drawImage(0, 0, draw(image.width(), image.height()))
         p.end()
         image.setDevicePixelRatio(ratio)
-        self.sample.setPixmap(image)
+        label.setPixmap(image)
 
     def _try_anisub(self):
         token = self.anisub.text().strip()
@@ -243,6 +315,9 @@ class SettingsDialog(QDialog):
         look = self._look()
         s.font, s.font_size, s.letter_spacing = look.font, look.size, look.spacing
         s.outline, s.blur, s.bottom_margin = look.outline, look.blur, look.margin
+        song = self._song_look()
+        s.songs, s.song_font, s.song_size = self.songs.isChecked(), song.font, song.size
+        s.song_color, s.song_edge, s.song_outline, s.song_margin = song.color, song.edge, song.outline, song.margin
         s.subtitle_format = self.format.currentData()
         s.x_budget_usd = self.budget.value()
         s.max_terms, s.min_mentions = self.max_terms.value(), self.min_mentions.value()
@@ -272,6 +347,49 @@ class ReplaceDialog(QDialog):
         box.accepted.connect(self.accept)
         box.rejected.connect(self.reject)
         form.addRow(box)
+
+
+class SongDialog(QDialog):
+    """Bir aralığı opening veya ending olarak işaretler. Sözler ses tanımadan ya da kullanıcının yapıştırdığından gelir."""
+
+    def __init__(self, kind: str, start: int, end: int, has_video: bool, known: bool, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Opening veya ending")
+        self.setMinimumWidth(480)
+        self.kind = QComboBox()
+        for code, name in NAMES.items():
+            self.kind.addItem(name, code)
+        self.kind.setCurrentIndex(max(0, self.kind.findData(kind)))
+        self.begin, self.finish = QTimeEdit(displayFormat="H:mm:ss"), QTimeEdit(displayFormat="H:mm:ss")
+        self.begin.setTime(QTime(0, 0).addSecs(start // 1000))
+        self.finish.setTime(QTime(0, 0).addSecs(-(-end // 1000)))
+        self.listen = QCheckBox("Bu aralığı şarkı olarak yeniden dinle", checked=has_video and not known, enabled=has_video)
+        self.lyrics = QPlainTextEdit()
+        self.lyrics.setPlaceholderText("İsteğe bağlı: sözler elindeyse buraya yapıştır (Japonca veya Latin harfli, her dize "
+                                       "ayrı satırda, yalnızca bölümde söylenen kısım). Duyulan sözlerin yerine geçer, "
+                                       "zamanları program eşler.")
+        form = QFormLayout(self)
+        form.addRow("Tür", self.kind)
+        form.addRow("Başlangıç", self.begin)
+        form.addRow("Bitiş", self.finish)
+        form.addRow(self.listen)
+        form.addRow(self.lyrics)
+        box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        box.button(QDialogButtonBox.Ok).setText("Uygula")
+        box.button(QDialogButtonBox.Cancel).setText("Vazgeç")
+        box.accepted.connect(self._accept)
+        box.rejected.connect(self.reject)
+        form.addRow(box)
+
+    def span(self) -> tuple[int, int]:
+        return self.begin.time().msecsSinceStartOfDay(), self.finish.time().msecsSinceStartOfDay()
+
+    def _accept(self):
+        start, end = self.span()
+        if not 5000 <= end - start <= 600000:
+            QMessageBox.warning(self, "Süre", "Bitiş, başlangıçtan en az 5 saniye, en fazla 10 dakika sonra olmalı.")
+            return
+        self.accept()
 
 
 class BatchDialog(QDialog):
@@ -369,7 +487,8 @@ class BatchDialog(QDialog):
                     else:
                         out, doc, ev = pipeline.process_file(path, title, settings, llm, token, glossary, step,
                                                              cancelled, library=library, anisub_token=anisub)
-                        text = f"Bitti: {out.name} ({len(doc.cues)} satır, {len(ev.terms)} terim). {llm.warning}"
+                        text = (f"Bitti: {out.name} ({len(doc.cues)} satır, {len(ev.terms)} terim). "
+                                f"{pipeline.notes(doc)} {llm.warning}")
                         ok += 1
                     if with_video:
                         text += " " + video.make_after(path, out, settings, step, cancelled)

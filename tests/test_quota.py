@@ -199,7 +199,7 @@ def answer(req):
 def heard(monkeypatch):
     """Ses tanıma yerine geçer, kaç kez çalıştığını sayar."""
     calls = []
-    monkeypatch.setattr(asr, "transcribe", lambda path, *a: calls.append(path) or [Cue(**vars(c)) for c in EPISODE])
+    monkeypatch.setattr(asr, "transcribe", lambda path, *a: calls.append(path) or subs.Document([Cue(**vars(c)) for c in EPISODE]))
     monkeypatch.setattr(pipeline.media_file, "probe", lambda path: [])
     monkeypatch.setattr(pipeline.media_file, "text_subtitles", lambda tracks: [])
     return calls

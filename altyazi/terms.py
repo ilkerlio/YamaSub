@@ -163,7 +163,7 @@ def consistency(cues: list[Cue], terms: list[Term], attr: str = "target") -> tup
     bad: list[int] = []
     for i, cue in enumerate(cues):
         target = getattr(cue, attr)
-        if not target:
+        if not target or cue.song:
             continue
         for term in terms:
             if term.chosen and contains(cue.source, term.source):

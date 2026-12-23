@@ -25,7 +25,7 @@ import numpy as np
 import pysubs2
 
 from . import config, media, subs, upscale
-from .style import BUNDLED, Look
+from .style import Look, font_file
 from .subs import Cancelled, Document
 
 BURN, TRACK, NONE = "burn", "track", "none"  # görüntüye göm, kapatılabilir parça olarak ekle, ekleme
@@ -172,8 +172,9 @@ def _sound(job: Job, info: Info, source: int) -> list[str]:
 
 
 def _track(job: Job) -> tuple[list[str], list[str]]:
-    """Altyazıyı ve fontunu ayrı parça olarak ekleyen (girdi, çıktı) seçenekleri. Yalnızca .mkv."""
-    fonts = [str(p) for p in BUNDLED.values()]
+    """Altyazıyı ve kullandığı fontları ayrı parça olarak ekleyen (girdi, çıktı) seçenekleri. Yalnızca .mkv."""
+    styles = pysubs2.SSAFile.load(job.subtitle, encoding="utf-8").styles.values()
+    fonts = [str(p) for name in dict.fromkeys(s.fontname for s in styles) if (p := font_file(name))]
     out = ["-c:s", "copy", "-metadata:s:s:0", "language=tur", "-metadata:s:s:0", "title=Türkçe",
            "-disposition:s:0", "default"]
     for n, f in enumerate(fonts):

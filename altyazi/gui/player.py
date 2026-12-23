@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..style import Look
-from ..subs import Cue, format_time
+from ..subs import Cue, format_time, song_lines
 from . import caption
 
 
@@ -99,6 +99,11 @@ class Player(QWidget):
         else:
             self.player.setPosition(ms)
 
+    def play_from(self, ms: int) -> None:
+        self.seek(max(0, ms))
+        if self.b_play.isEnabled():
+            self.player.play()
+
     def _loaded(self, status) -> None:
         if self.pending >= 0 and status in (QMediaPlayer.LoadedMedia, QMediaPlayer.BufferedMedia):
             ms, self.pending = self.pending, -1
@@ -141,10 +146,8 @@ class Player(QWidget):
         self._show_caption()
 
     def _show_caption(self) -> None:
-        text = ""
-        if 0 <= self.row < len(self.cues):
-            c = self.cues[self.row]
-            text = [c.target, c.source, "\n".join(x for x in (c.target, c.source) if x)][self.mode.currentIndex()]
+        cue = self.cues[self.row] if 0 <= self.row < len(self.cues) else Cue(0, 0, "")
+        text = [cue.target, cue.source, "\n".join(x for x in (cue.target, cue.source) if x)][self.mode.currentIndex()]
         size = self.view.viewport().size()
         w, h = max(1, size.width()), max(1, size.height())
         self.scene.setSceneRect(QRectF(0, 0, w, h))
@@ -153,7 +156,9 @@ class Player(QWidget):
         fit = min(w / native.width(), h / native.height()) if native.width() > 0 else 0
         vw, vh = (round(native.width() * fit), round(native.height() * fit)) if fit else (w, h)
         ratio = self.devicePixelRatioF()
-        image = caption.render(text, self.look, round(vw * ratio), round(vh * ratio))
+        size = round(vw * ratio), round(vh * ratio)
+        image = caption.render_song(*song_lines(cue), self.look.song, *size) if cue.song \
+            else caption.render(text, self.look, *size)
         image.setDevicePixelRatio(ratio)
         self.caption.setPixmap(QPixmap.fromImage(image))
         self.caption.setPos((w - vw) / 2, (h - vh) / 2)

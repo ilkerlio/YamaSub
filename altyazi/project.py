@@ -14,7 +14,7 @@ from .subs import Cue, Document
 from .terms import Term
 
 EXT = ".altyazi"
-VERSION = 1
+VERSION = 2  # 2: iki kişilik satır, şarkı sözleri, yazısız kalan konuşmalar
 
 
 @dataclass
@@ -24,6 +24,7 @@ class Project:
     title: str = ""
     media: Media | None = None
     path: str = ""  # açılan video veya altyazı
+    version: int = VERSION  # 1 ise ses, 1.4.0 öncesindeki zayıf ses tanımayla dinlenmiş
 
 
 def save(project: Project, path: str | Path) -> None:
@@ -32,7 +33,7 @@ def save(project: Project, path: str | Path) -> None:
         "version": VERSION, "title": project.title, "path": project.path,
         "media": asdict(project.media) if project.media else None,
         "original": doc.original.to_string("ass") if doc.original else None,
-        "cues": [asdict(c) for c in doc.cues],
+        "cues": [asdict(c) for c in doc.cues], "gaps": doc.gaps,
         "terms": [term_to_dict(t) for t in project.terms],
     }
     path = Path(path)
@@ -50,8 +51,9 @@ def load(path: str | Path) -> Project:
         original = pysubs2.SSAFile.from_string(data["original"], format_="ass") if data["original"] else None
         media = data["media"]
         if media:
-            media = Media(media["id"], media["titles"], [tuple(n) for n in media["names"]])
-        return Project(Document([Cue(**c) for c in data["cues"]], original),
-                       [term_from_dict(t) for t in data["terms"]], data["title"], media, data["path"])
+            media = Media(media["id"], media["titles"], [tuple(n) for n in media["names"]], media.get("mal", 0))
+        return Project(Document([Cue(**c) for c in data["cues"]], original,
+                                [tuple(g) for g in data.get("gaps", [])]),
+                       [term_from_dict(t) for t in data["terms"]], data["title"], media, data["path"], data["version"])
     except (KeyError, TypeError, AttributeError, json.JSONDecodeError) as exc:
         raise ValueError("Proje dosyası bozuk veya bu programa ait değil.") from exc

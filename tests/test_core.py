@@ -4,9 +4,9 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from altyazi import asr, config, evaluate, media, pipeline, quality, sources, subs, terms, translate
+from altyazi import asr, config, evaluate, lines, media, pipeline, quality, sources, subs, terms, translate, voices
 from altyazi.llm import LLM, LLMError
-from altyazi.sources import Media, Post
+from altyazi.sources import Post
 from altyazi.subs import Cue
 from altyazi.terms import MANUAL, MIXED, STRONG, WEAK, Term, contains, decide
 
@@ -370,8 +370,8 @@ def test_compare_and_report():
 # --- ses tanıma ---
 
 def test_words_to_cues():
-    W = asr.Word
-    cues = asr.words_to_cues([W(0, 300, "やあ。"), W(300, 900, "元気"), W(900, 1200, "か？"),
+    W = lines.Word
+    cues = lines.build([W(0, 300, "やあ。"), W(300, 900, "元気"), W(900, 1200, "か？"),
                               W(5000, 5200, "あ"), W(9000, 9300, "x" * 30), W(9300, 9600, "y" * 30)], 32)
     assert [c.source for c in cues] == ["やあ。", "元気か？", "あ", "x" * 30, "y" * 30]
     assert cues[2].end == 5800  # kısa satır uzatıldı
@@ -379,18 +379,26 @@ def test_words_to_cues():
 
 
 def test_long_speech_is_cut_at_a_natural_pause():
-    W = asr.Word
+    W = lines.Word
     words = [W(i * 500, i * 500 + 500, t) for i, t in enumerate(
         ["雪や", "凍結に", "よる", "交通への", "影響、", "暴風雪や", "高波に", "警戒", "するよう", "に", "と", "言った", "人が", "いた"])]
-    cues = asr.words_to_cues(words, 32)
+    cues = lines.build(words, 32)
     assert cues[0].source.endswith("影響、") and "".join(c.source for c in cues) == "".join(w.text for w in words)
-    assert all(c.end - c.start <= asr.MAX_MS for c in cues)
+    assert all(c.end - c.start <= lines.MAX_MS for c in cues)
     words = [W(i * 100, i * 100 + 100, t) for i, t in enumerate(["あ" * 16, "課題", "と" * 13, "な", "って", "いた"])]
-    assert [c.source for c in asr.words_to_cues(words, 32)] == ["あ" * 16 + "課題" + "と" * 13 + "なっていた"]
+    assert [c.source for c in lines.build(words, 32)] == ["あ" * 16 + "課題" + "と" * 13 + "なっていた"]
+
+
+def test_cut_does_not_fall_inside_a_word():
+    W = lines.Word
+    words = [W(i * 200, i * 200 + 200, t) for i, t in enumerate(
+        ["なだれや", "屋根からの", "落雪にも", "十分", "注意する", "ように", "強く", "呼", "びかけて", "いました"])]
+    cues = lines.build(words, 26)
+    assert len(cues) == 2 and not any(c.source.endswith("呼") for c in cues)
 
 
 def test_clean_cues_removes_inventions_and_loops():
-    texts = ["やあ", "ご視聴ありがとうございました", "♪", "はい", "はい", "はい", "はい", "あ" * 40, "ありがとう"]
+    texts = ["やあ", "ご視聴ありがとうございました", "♪", "はい", "はい", "はい", "はい", "あ" * 40, "ありがとう", "今日はいい天気ですね。"]
     out = asr.clean_cues([Cue(i, i + 1, t) for i, t in enumerate(texts)])
     assert [c.source for c in out] == ["やあ", "はい", "はい", "はい", "あああ…", "ありがとう"]
 
@@ -459,7 +467,8 @@ def test_transcribe_falls_back_to_cpu(monkeypatch):
                 raise RuntimeError("cublas64_12.dll not found")
 
         def transcribe(self, path, **kw):
-            seg = NS(end=1.0, start=0.0, text="やあ", words=[NS(start=0.0, end=1.0, word="やあ")])
+            seg = NS(end=1.0, start=0.0, text="やあ", avg_logprob=-0.2,
+                     words=[NS(start=0.0, end=1.0, word="やあ", probability=0.9)])
             return iter([seg]), NS(duration=2.0, language="ja")
 
     import numpy as np
@@ -469,7 +478,8 @@ def test_transcribe_falls_back_to_cpu(monkeypatch):
     monkeypatch.setattr(media, "load_audio", lambda *a: np.zeros(16000, dtype=np.float32))
     monkeypatch.setattr(ctranslate2, "get_cuda_device_count", lambda: 1)
     monkeypatch.setattr(fw, "WhisperModel", Model)
-    assert asr.transcribe("a", "m", "ja", "", lambda *_: None)[0].source == "やあ"
+    monkeypatch.setattr(voices, "listen", lambda *a: voices.Activity(np.ones(60), []))
+    assert asr.transcribe("a", "m", "ja", "", lambda *_: None).cues[0].source == "やあ"
     assert used == ["cuda", "cpu"]
     with pytest.raises(subs.Cancelled):
         asr.transcribe("a", "m", "ja", "", lambda *_: None, lambda: True)
@@ -533,7 +543,7 @@ def test_process_file_writes_next_to_source(tmp_path):
 def test_name_hints_are_opt_in(tmp_path, monkeypatch):
     """Ölçüm: ipucu bazı modellerde sessizliğe uydurma ad ekledi, bu yüzden varsayılan kapalı."""
     got = []
-    monkeypatch.setattr(asr, "transcribe", lambda path, model, lang, hints, p, c: got.append(hints) or [])
+    monkeypatch.setattr(asr, "transcribe", lambda path, model, lang, hints, *a: got.append(hints) or subs.Document())
     m = sources.Media(1, ["T"], [("Luffy", "ルフィ")])
     for on in (False, True):
         pipeline.open_document(tmp_path / "a.mkv", config.Settings(name_hints=on), "T", m, lambda *_: None, lambda: False)

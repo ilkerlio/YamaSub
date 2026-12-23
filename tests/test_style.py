@@ -63,6 +63,26 @@ def test_settings_describe_the_look():
     assert config.Settings(font="Arial", font_size=50, bottom_margin=10).look() == Look("Arial", 50, margin=10)
 
 
+def test_installed_font_is_embedded_too(tmp_path, monkeypatch):
+    """Kullanıcının kendi kurduğu font da dosyayla gider, oynatan bilgisayarda aranmaz."""
+    fonts = tmp_path / "Fonts" / "alt klasör"
+    fonts.mkdir(parents=True)
+    source = style.BUNDLED["Altyazi Masal"].read_bytes()
+    (fonts / "benim.ttf").write_bytes(source)
+    (fonts / "bozuk.ttf").write_bytes(b"x" * 40)
+    monkeypatch.setattr(style, "INSTALLED", (str(tmp_path / "Fonts"),))
+    monkeypatch.setattr(style, "BUNDLED", {})
+    style.font_file.cache_clear()
+    try:
+        assert style.font_file("altyazi masal") == fonts / "benim.ttf" and style.font_file("Olmayan") is None
+        doc = Document([Cue(0, 1000, "x", TEXT)])
+        ssa = saved(tmp_path, doc, Look(font="Altyazi Masal"))
+        assert decode(ssa.fonts_opaque["benim_0.ttf"]) == source
+        assert not saved(tmp_path, doc, Look(font="Olmayan")).fonts_opaque
+    finally:
+        style.font_file.cache_clear()
+
+
 def has_libass():
     out = subprocess.run([video._ffmpeg(), "-hide_banner", "-filters"], capture_output=True, text=True).stdout
     return " ass " in out

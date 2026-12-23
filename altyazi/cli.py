@@ -56,8 +56,8 @@ def _translate(files: list[str], title: str, use_x: bool, force: bool) -> int:
             print(f"  HATA: {exc}")
             continue
         print(f"  yazıldı: {out.name} ({len(doc.cues)} satır, {len(ev.terms)} terim)")
-        if llm.warning:
-            print(f"  not: {llm.warning}")
+        for note in filter(None, (pipeline.notes(doc), llm.warning)):
+            print(f"  not: {note}")
     print(f"LLM: {llm.requests} istek, {llm.tokens} token")
     return 1 if failed else 0
 

@@ -5,5 +5,6 @@ pysubs2>=1.8,<2
 requests>=2.32
 beautifulsoup4>=4.12
 keyring>=25
-onnxruntime>=1.20   # faster-whisper da kullanır
+onnxruntime>=1.20   # konuşma, kişi ve müzik ayırma modelleri; faster-whisper da kullanır
+janome>=0.5,<0.6    # şarkı sözlerinin Latin harfli okunuşu
 imageio-ffmpeg>=0.6 # altyazıyı videoya çizen ffmpeg

@@ -9,7 +9,7 @@ from html import escape
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QAction, QColor, QKeySequence
+from PySide6.QtGui import QAction, QBrush, QColor, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QSplitter,
@@ -17,20 +17,22 @@ from PySide6.QtWidgets import (
 )
 
 from .. import (
-    config, evaluate, glossary, honorifics, media as media_file, oldsubs, pipeline, project, quality, sources, subs,
+    asr, config, evaluate, glossary, honorifics, media as media_file, oldsubs, pipeline, project, quality, romaji, songs,
+    sources, subs,
 )
 from ..llm import LLM
 from ..subs import Cue
 from ..terms import MANUAL, MIXED, STRONG, WEAK, Term, consistency
 from ..translate import repair, translate
 from . import export
-from .dialogs import BatchDialog, ReplaceDialog, SettingsDialog
+from .dialogs import BatchDialog, ReplaceDialog, SettingsDialog, SongDialog
 from .player import Player
 from .worker import Worker
 
 STATUS_COLOR = {STRONG: "#1f8a4c", MIXED: "#b7791f", WEAK: "#8a8f98", MANUAL: "#2f6fd6"}
 BAD = QColor(214, 69, 65, 60)
 WARN = QColor(214, 158, 46, 50)
+SONG = QColor("#8f7ff0")  # şarkı satırlarının rengi, açık ve koyu temada okunur
 UNDO_LIMIT = 50
 SUB_FILTER = "Altyazı (*.srt *.ass *.vtt)"
 
@@ -149,7 +151,8 @@ class MainWindow(QMainWindow):
         tl.addWidget(self.detail, 2)
 
         self.issues = QListWidget()
-        self.issues.itemClicked.connect(lambda item: self._go_to(item.data(Qt.UserRole)))
+        self.issues.itemClicked.connect(self._issue_clicked)
+        self.issues.itemDoubleClicked.connect(self._issue_opened)
         self.fixable: list[int] = []  # LLM'in düzeltebileceği satırlar
         self.b_fix = QPushButton()
         self.b_fix.clicked.connect(lambda _=False: self.fix_issues())
@@ -212,7 +215,13 @@ class MainWindow(QMainWindow):
             self._action(m, "Seçili satırları yeniden çevir", self.retranslate, "F5"),
             self._action(m, "Seçili satırları birleştir", self.merge_rows, "Ctrl+J"),
             self._action(m, "Satırı böl", self.split_row, "Ctrl+K"),
+            self._action(m, "Buraya satır ekle", self.insert_row, "Ctrl+I"),
             self._action(m, "Seçili satırları sil", self.delete_rows, "Ctrl+Backspace"),
+        ]
+        m.addSeparator()
+        self.row_actions += [
+            self._action(m, "Opening veya ending olarak işaretle…", self.mark_song, "Ctrl+Shift+M"),
+            self._action(m, "Şarkı işaretini kaldır", self.unmark_song),
         ]
         m.addSeparator()
         self.a_shift = self._action(m, "Tüm zamanları kaydır…", self.shift_times)
@@ -404,7 +413,16 @@ class MainWindow(QMainWindow):
         self._show_all()
         if self.dirty:
             self._autosave()
-        self.message.setText(f"{path.name}: {len(doc.cues)} satır." if doc.cues else "Dosyada konuşma bulunamadı.")
+        self.message.setText(f"{path.name}: {len(doc.cues)} satır.{self._song_note(is_video)}" if doc.cues
+                             else "Dosyada konuşma bulunamadı.")
+
+    def _song_note(self, is_video: bool) -> str:
+        kinds = [songs.NAMES[k] for k in dict.fromkeys(c.song for c in self.doc.cues if c.song)]
+        if kinds:
+            return f" Bulunan şarkı: {', '.join(kinds)}."
+        long = bool(self.doc.cues) and self.doc.cues[-1].end > 10 * 60 * 1000
+        return " Opening bulunamadı, varsa ilk satırını seçip Satır menüsünden işaretle." \
+            if is_video and long and self.settings.songs else ""
 
     def _project(self) -> project.Project:
         return project.Project(self.doc, self.terms, self.title.text().strip(), self.media, str(self.path or ""))
@@ -416,7 +434,9 @@ class MainWindow(QMainWindow):
         self.terms, self.project_path, self.dirty = p.terms, path, path is None
         self._show_all()
         done = sum(bool(c.target) for c in self.doc.cues)
-        self.message.setText(f"Proje açıldı: {len(self.doc.cues)} satır, {done} çevrilmiş, {len(self.terms)} terim.")
+        old = " Ses eski sürümle dinlenmiş, yeni ses tanıma için videoyu yeniden aç." \
+            if p.version < project.VERSION and self.path.suffix.lower() in subs.MEDIA_EXTS else ""
+        self.message.setText(f"Proje açıldı: {len(self.doc.cues)} satır, {done} çevrilmiş, {len(self.terms)} terim.{old}")
 
     def save_project(self, ask: bool = False):
         path = self.project_path
@@ -432,6 +452,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Kaydedilemedi", str(exc))
             return
         self.project_path, self.dirty = path, False
+        pipeline.remember_songs(self.path, self.doc.cues)
         self._clear_autosave()
         self._refresh()
         self.message.setText(f"Proje kaydedildi: {path.name}")
@@ -450,6 +471,7 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.warning(self, "Kaydedilemedi", str(exc))
             return
+        pipeline.remember_songs(self.path, self.doc.cues)
         note = f" {missing} satır çevrilmediği için özgün dilde kaldı." if missing else ""
         self.message.setText(f"Altyazı kaydedildi: {Path(name).name}.{note}")
 
@@ -737,13 +759,29 @@ class MainWindow(QMainWindow):
         self.filling = True
         self.cue_table.setRowCount(len(self.doc.cues))
         for row, c in enumerate(self.doc.cues):
-            self.cue_table.setItem(row, 0, _cell(subs.format_time(c.start)))
-            self.cue_table.setItem(row, 1, _cell(c.source, editable=True))
-            self.cue_table.setItem(row, 2, _cell(c.target, editable=True))
+            cells = (_cell(("♪ " if c.song else "") + subs.format_time(c.start)),
+                     _cell(self._original(c), editable=True), _cell(c.target, editable=True))
+            for column, item in enumerate(cells):
+                if c.song:
+                    item.setForeground(QBrush(SONG))
+                self.cue_table.setItem(row, column, item)
         self.cue_table.resizeRowsToContents()
         self.filling = False
         self.player.set_cues(self.doc.cues)
         self._filter(self.search.text())
+
+    @staticmethod
+    def _original(cue: Cue) -> str:
+        """Şarkıda ekrana gelen Latin harfli söz ilk satırda, Japoncası altında görünür."""
+        return f"{cue.romaji}\n{cue.source}" if cue.song and cue.romaji != cue.source else cue.source
+
+    def _edit_lyric(self, cue: Cue, text: str):
+        """Japoncası değiştiyse Latin harflisi yeniden yazılır, yalnızca Latin harflisi değiştiyse o saklanır."""
+        japanese = "\n".join(x for x in text.split("\n") if romaji.has_japanese(x)).strip()
+        latin = "\n".join(x for x in text.split("\n") if not romaji.has_japanese(x)).strip()
+        if japanese and japanese != cue.source and latin in ("", cue.romaji):
+            latin = romaji.romanize(japanese)
+        cue.source, cue.romaji = japanese or latin, latin or romaji.romanize(japanese)
 
     def _rows(self) -> list[int]:
         return sorted({i.row() for i in self.cue_table.selectedIndexes()})
@@ -751,18 +789,26 @@ class MainWindow(QMainWindow):
     def _cue_edited(self, item: QTableWidgetItem):
         if self.filling or item.column() == 0:
             return
-        cue, name = self.doc.cues[item.row()], ("source", "target")[item.column() - 1]
-        if getattr(cue, name) == item.text():
+        cue, original = self.doc.cues[item.row()], item.column() == 1
+        if item.text() == (self._original(cue) if original else cue.target):
             return
         self._push_undo()
-        setattr(cue, name, item.text())
+        if not original:
+            cue.target = item.text()
+        elif cue.song:
+            self._edit_lyric(cue, item.text())
+            self.filling = True
+            item.setText(self._original(cue))
+            self.filling = False
+        else:
+            cue.source = item.text()
         self.player.refresh()
         self._changed()
 
     def _filter(self, text: str):
         text = text.strip().lower()
         for row, c in enumerate(self.doc.cues):
-            self.cue_table.setRowHidden(row, bool(text) and text not in f"{c.source}\n{c.target}".lower())
+            self.cue_table.setRowHidden(row, bool(text) and text not in f"{c.source}\n{c.romaji}\n{c.target}".lower())
 
     def _row_selected(self):
         rows = self._rows()
@@ -812,6 +858,77 @@ class MainWindow(QMainWindow):
         if len(rows) == 1:
             self._edit(lambda cues: subs.split(cues, rows[0]))
 
+    def insert_row(self, start: int = -1, end: int = -1):
+        """Oynatıcının durduğu yere boş satır ekler, videosuzsa seçili satırın ardına."""
+        cues, rows = self.doc.cues, self._rows()
+        if start < 0:
+            start = self.player.player.position() if self.player.b_play.isEnabled() else \
+                cues[rows[-1]].end if rows else 0
+        at = next((i for i, c in enumerate(cues) if c.start > start), len(cues))
+        limit = cues[at].start if at < len(cues) else start + 2000
+        end = end if end > start else max(start + 500, min(start + 2000, limit))
+        self._edit(lambda cues: cues.insert(at, Cue(start, end, "")))
+        self.search.clear()
+        self.cue_table.selectRow(at)
+        self.cue_table.editItem(self.cue_table.item(at, 2))
+
+    def mark_song(self):
+        """Seçili satırların olduğu yeri şarkı yapar: istenirse yeniden dinler, yapıştırılan sözleri zamanlara eşler."""
+        cues, rows = self.doc.cues, self._rows()
+        if not rows:
+            QMessageBox.information(self, "Satır seç", "Önce şarkının ilk ve son satırını seç (Shift ile).")
+            return
+        known = next((cues[i].song for i in rows if cues[i].song), "")
+        if known:  # var olan şarkının tamamı
+            rows = [i for i, c in enumerate(cues) if c.song == known]
+        start, end = cues[rows[0]].start, max(cues[i].end for i in rows)
+        if not known and end - start < 40000:  # yalnızca başı seçilmiş, opening'ler 90 saniyedir
+            end = start + 90000
+        half = cues[-1].end / 2
+        video = self.player.path or (str(self.path) if self.path and self.path.suffix.lower() in subs.MEDIA_EXTS else "")
+        d = SongDialog(known or (songs.OPENING if start < half else songs.ENDING), start, end, bool(video), bool(known), self)
+        if d.exec() != QDialog.Accepted:
+            return
+        (start, end), kind, lyrics = d.span(), d.kind.currentData(), d.lyrics.toPlainText()
+        inside = [c for c in cues if start <= (c.start + c.end) / 2 <= end]
+        if not d.listen.isChecked():
+            self._song_ready([Cue(c.start, c.end, c.source, c.target, song=kind, romaji=c.romaji or romaji.romanize(c.source))
+                              for c in inside], start, end, lyrics)
+            return
+        s = copy.copy(self.settings)
+
+        def job(progress, cancelled, partial):
+            return asr.transcribe_song(video, s.whisper_model, s.audio_language, start / 1000, end / 1000, kind, progress,
+                                       cancelled)
+        self._start(job, lambda found: self._song_ready(found, start, end, lyrics))
+
+    def _song_ready(self, found: list[Cue], start: int, end: int, lyrics: str):
+        if not found:
+            QMessageBox.information(self, "Söz bulunamadı", "Bu aralıkta söz duyulmadı. Aralığı biraz değiştirip yeniden dene.")
+            return
+        if lyrics.strip():
+            try:
+                found = songs.align(found, lyrics)
+            except ValueError as exc:
+                QMessageBox.warning(self, "Sözler eşleşmedi", str(exc))
+                return
+
+        def change(cues):
+            cues[:] = sorted([c for c in cues if not start <= (c.start + c.end) / 2 <= end] + found, key=lambda c: c.start)
+        self._edit(change)
+        self.doc.gaps = [g for g in self.doc.gaps if g[1] < start or g[0] > end]
+        self._go_to(self.doc.cues.index(found[0]))
+        left = sum(not c.target for c in found)
+        self.message.setText(f"{len(found)} dize hazır." + (" Türkçesi için Çevir'e bas." if left else ""))
+
+    def unmark_song(self):
+        rows = [i for i in self._rows() if self.doc.cues[i].song]
+        if rows:
+            def change(cues):
+                for i in rows:
+                    cues[i].song = cues[i].romaji = ""
+            self._edit(change)
+
     def delete_rows(self):
         rows = set(self._rows())
         if rows:
@@ -823,7 +940,9 @@ class MainWindow(QMainWindow):
         value, ok = QInputDialog.getDouble(self, "Zamanları kaydır", "Saniye (geri almak için eksi yaz):", 0, -3600,
                                            3600, 2)
         if ok and value:
-            self._edit(lambda cues: subs.shift(cues, int(value * 1000)))
+            ms = int(value * 1000)
+            self.doc.gaps = [(a + ms, b + ms) for a, b in self.doc.gaps]
+            self._edit(lambda cues: subs.shift(cues, ms))
 
     def replace_text(self):
         d = ReplaceDialog(self)
@@ -884,20 +1003,43 @@ class MainWindow(QMainWindow):
 
         self._start(job, finish, self._partial)
 
+    def _open_gaps(self) -> list[tuple[int, int]]:
+        """Ses tanımanın yazıya dökemediği konuşmalardan hâlâ satırı olmayanlar."""
+        return [(a, b) for a, b in self.doc.gaps
+                if not any(min(b, c.end) - max(a, c.start) > (b - a) / 3 for c in self.doc.cues)]
+
+    def _issue_clicked(self, item: QListWidgetItem):
+        gap = item.data(Qt.UserRole + 1)
+        if gap:
+            self.player.play_from(gap[0] - 500)
+        else:
+            self._go_to(item.data(Qt.UserRole))
+
+    def _issue_opened(self, item: QListWidgetItem):
+        gap = item.data(Qt.UserRole + 1)
+        if gap and not self.worker:
+            self.insert_row(*gap)
+
     def _check(self):
         found = quality.check(self.doc.cues, self._active_terms(), self._honorifics())
         self.fixable = sorted({i.row for i in found if i.code in quality.FIXABLE})
         self._refresh_fix()
         self.issues.clear()
+        for start, end in self._open_gaps():
+            item = QListWidgetItem(f"{subs.format_time(start)}: ses var ama yazı çıkmadı ({(end - start) / 1000:.1f} sn)")
+            item.setData(Qt.UserRole + 1, (start, end))
+            item.setToolTip("Tıkla: dinle. Çift tıkla: buraya satır ekle.")
+            self.issues.addItem(item)
         colors: dict[int, QColor] = {}
         for issue in found:
             item = QListWidgetItem(f"{issue.row + 1}. satır: {issue.text}")
             item.setData(Qt.UserRole, issue.row)
             self.issues.addItem(item)
-            serious = issue.code in ("bos", "terim", "saygi", "dil")
+            serious = issue.code in ("bos", "terim", "saygi", "dil", "kisi", "ingilizce")
             if serious or issue.row not in colors:
                 colors[issue.row] = BAD if serious else WARN
-        self.tabs.setTabText(1, f"Kontrol ({len(found)})" if found else "Kontrol")
+        count = self.issues.count()
+        self.tabs.setTabText(1, f"Kontrol ({count})" if count else "Kontrol")
         self.filling = True
         for row in range(self.cue_table.rowCount()):
             self.cue_table.item(row, 2).setData(Qt.BackgroundRole, colors.get(row))

@@ -10,7 +10,7 @@ from typing import Callable
 
 import requests
 
-from . import asr, config, forums, honorifics, media as media_file, oldsubs, project, sources, subs
+from . import asr, config, forums, honorifics, media as media_file, oldsubs, project, songs, sources, subs
 from .config import Settings
 from .glossary import Glossary, series_key
 from .llm import LLM
@@ -62,12 +62,35 @@ def open_document(path: Path, settings: Settings, title: str, media: Media | Non
     if embedded is not None:
         progress(10, "Videodaki altyazı okunuyor…")
         return media, media_file.extract_subtitle(str(path), embedded)
-    if settings.name_hints and not media and settings.use_anilist and title:
-        progress(0, "Karakter adları alınıyor…")
+    with_songs = settings.songs and settings.audio_language in ("ja", "")
+    if (settings.name_hints or with_songs) and not media and settings.use_anilist and title:
+        progress(0, "Anime bilgisi alınıyor…")
         media, _ = find_media(title)
     hints = hotwords(media) if settings.name_hints else ""
-    return media, Document(asr.transcribe(str(path), settings.whisper_model, settings.audio_language, hints,
-                                          progress, cancelled))
+
+    def find_songs(audio):
+        if not with_songs:
+            return []
+        return songs.find(str(path), audio, songs.Library(config.songs_path()), media.mal if media else 0)
+    return media, asr.transcribe(str(path), settings.whisper_model, settings.audio_language, hints, progress,
+                                 cancelled, find_songs)
+
+
+def notes(doc: Document) -> str:
+    """Ses tanımanın bulduğu şarkılar ve yazıya dökemediği yerler, tek cümleyle."""
+    kinds = [songs.NAMES[k] for k in dict.fromkeys(c.song for c in doc.cues if c.song)]
+    text = f"{' ve '.join(kinds)} bulundu. " if kinds else ""
+    if doc.gaps:
+        places = ", ".join(subs.format_time(a)[:-2] for a, _ in doc.gaps[:4])
+        text += f"{len(doc.gaps)} yerde ses var ama yazı çıkmadı ({places}{'…' if len(doc.gaps) > 4 else ''})."
+    return text.strip()
+
+
+def remember_songs(path: Path | None, cues: list[Cue]) -> None:
+    """Düzeltilmiş şarkı sözlerini saklar, sonraki bölümlerde aynı şarkı hazır gelir."""
+    if path and path.suffix.lower() in subs.MEDIA_EXTS:
+        with suppress(OSError):
+            songs.Library(config.songs_path()).update(path.stem, cues)
 
 
 def x_estimate(settings: Settings, token: str) -> float:
@@ -174,9 +197,10 @@ def research(cues: list[Cue], title: str, media: Media | None, imported: list[Po
 
 def _draft(path: Path) -> project.Project | None:
     try:
-        return project.load(path)
+        saved = project.load(path)
     except (OSError, ValueError):
         return None
+    return saved if saved.version == project.VERSION else None  # eski sürümün eksik dinlediği bölüm yeniden dinlenir
 
 
 def process_file(path: Path, title: str, settings: Settings, llm: LLM, x_token: str, glossary: Glossary | None,
@@ -220,5 +244,6 @@ def process_file(path: Path, title: str, settings: Settings, llm: LLM, x_token: 
     ext = path.suffix.lower() if path.suffix.lower() in subs.SUB_EXTS else f".{settings.subtitle_format}"
     out = path.with_name(f"{path.stem}.tr{ext}")
     subs.save(doc, out, settings.bilingual, settings.look())
+    remember_songs(path, doc.cues)
     draft.unlink(missing_ok=True)
     return out, doc, ev

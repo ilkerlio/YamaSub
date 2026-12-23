@@ -7,13 +7,15 @@ from dataclasses import replace
 from typing import Callable
 
 from .honorifics import NO_HONORIFICS, REPAIR_RULES, Honorifics
-from .llm import LLM, BadAnswer, LLMError
-from .quality import CPS_MAX, line_issues, wrap
+from .llm import LLM, BadAnswer, LLMError, Refused
+from .quality import CPS_MAX, LINE_MAX, SONG_MAX, line_issues, wrap
+from .romaji import only_english
 from .sources import Media, Post
-from .subs import Cancelled, Cue
+from .subs import Cancelled, Cue, dialog
 from .terms import Term, contains
 
 MIN_BATCH = 20  # yanıt bozuk gelirse parça en fazla bu kadar küçültülür
+FAILURES = 12  # bu kadar boş yanıttan sonra kalan satırlardan vazgeçilir, istek hakkı tükenmesin
 CONTEXT = 6  # önceki satırlar
 LOOKAHEAD = 3  # sonraki satırlar
 
@@ -42,12 +44,20 @@ Kurallar:
   emin değilsen uydurma.
 - "max" o satırın ekranda okunabileceği en fazla karakter sayısıdır, mümkünse aşma.
 - "context" çevredeki satırlardır, "text" varsa önceki çevirisidir. Yalnızca bağlam içindir, onları çevirme.
-  "id" sırası konuşma sırasıdır.[[saygı]]
+  "id" sırası konuşma sırasıdır.
+- Tek sözcüklük, yarım kalmış veya yalnızca ünlem olan satırları da çevir (えっ → Ha?). "text" boş kalamaz.
+- "speaker" art arda konuşan iki kişinin sırasıdır. Her birinin sözünü yalnızca kendi "id"sine yaz.[[şarkı]][[saygı]]
 Yalnızca şu JSON'u döndür: {"lines":[{"id":0,"text":"..."}]}"""
+
+SONG_RULES = """
+- "song" olan satırlar opening veya ending sözüdür. Verilen satırı kısa, akıcı ve şarkı diliyle çevir, sözün aslını
+  hatırladığını düşünsen bile verilenden farklı bir sözü çevirme. İçindeki İngilizce sözcük ve cümleleri çevirmeden,
+  aynı yazımla bırak."""
 
 REPAIR = """Sen altyazı editörüsün. Her satırdaki "problems" listesini gider, anlamı değiştirme.
 "glossary" içindeki terimlerde yalnızca verilen karşılığı kullan, gerekirse Türkçe ek getir.
-Hız sorunu olan satırı "max" karaktere kadar kısalt. Özel adları "names" listesindeki Latin yazımıyla yaz.[[saygı]]
+Hız sorunu olan satırı "max" karaktere kadar kısalt. Özel adları "names" listesindeki Latin yazımıyla yaz.
+İki kişinin sözü "-" ile başlayan iki ayrı satırdır, birleştirme ve sırasını değiştirme.[[saygı]]
 Yalnızca şu JSON'u döndür: {"lines":[{"id":0,"text":"..."}]}"""
 
 
@@ -66,7 +76,7 @@ def discover_terms(llm: LLM, cues: list[Cue], title: str, forum: list[Post], lim
         system = system.replace("seriye özgü kavramlar, hitaplar", "seriye özgü kavramlar").replace(
             "Sıradan kelimeleri ve kişi adlarını seçme.",
             "Sıradan kelimeleri, kişi adlarını ve saygı eklerini (さん, 様, 先輩, 先生) seçme.")
-    script = "\n".join(dict.fromkeys(c.source.replace("\n", " ") for c in cues))[:60000]
+    script = "\n".join(dict.fromkeys(c.source.replace("\n", " ") for c in cues if not c.song))[:60000]
     data = llm.json(system, json.dumps(
         {"anime": title, "max_terms": limit, "known": [t.source for t in known], "subtitle": script,
          "forum_excerpts": excerpt(forum), "old_translations": list(old_names)}, ensure_ascii=False), tries=2)
@@ -91,8 +101,10 @@ def discover_terms(llm: LLM, cues: list[Cue], title: str, forum: list[Post], lim
     return terms[:limit]
 
 
-def _limit(cue: Cue) -> int:
-    return max(12, min(84, int((cue.end - cue.start) / 1000 * CPS_MAX)))
+def _limit(cue: Cue, share: float = 1.0) -> int:
+    """Satırın ekranda okunabileceği en fazla karakter. share: iki kişilik satırda bu kişinin payı."""
+    most = SONG_MAX if cue.song else 2 * LINE_MAX if share == 1 else LINE_MAX
+    return max(12, min(most, int((cue.end - cue.start) / 1000 * CPS_MAX * share)))
 
 
 def _names(media: Media | None) -> list[dict]:
@@ -132,6 +144,53 @@ def _context(ids: list[int], total: int) -> list[int]:
     return sorted(n for n in near if 0 <= n < total)
 
 
+class _Units:
+    """LLM'e gönderilen parçalar. İki kişinin konuştuğu satırda her kişi ayrı parçadır.
+
+    Böylece LLM iki kişinin sözünü birleştiremez: her sözün kendi id'si vardır, satır burada yeniden kurulur.
+    Kimsenin iki kişilik satırı yoksa id'ler satır sırasıyla aynıdır.
+    """
+
+    def __init__(self, cues: list[Cue]):
+        self.cues = cues
+        self.of: list[tuple[int, int]] = []  # parça -> (satır, kişi)
+        self.first: list[int] = []  # satır -> ilk parçası
+        self.texts: list[str] = []
+        self.before: list[str] = []  # var olan çeviriler
+        for i, cue in enumerate(cues):
+            self.first.append(len(self.of))
+            parts, old = dialog(cue.source), dialog(cue.target)
+            for n, text in enumerate(parts):
+                self.of.append((i, n))
+                self.texts.append(text)
+                self.before.append(old[n] if len(old) == len(parts) else cue.target if n == 0 else "")
+
+    def __len__(self) -> int:
+        return len(self.of)
+
+    def people(self, cue: int) -> int:
+        end = self.first[cue + 1] if cue + 1 < len(self.first) else len(self.of)
+        return end - self.first[cue]
+
+    def ids(self, cue: int) -> list[int]:
+        return list(range(self.first[cue], self.first[cue] + self.people(cue)))
+
+    def limit(self, unit: int) -> int:
+        cue = self.of[unit][0]
+        ids = self.ids(cue)
+        total = sum(len(self.texts[u]) for u in ids)
+        return _limit(self.cues[cue], len(self.texts[unit]) / max(1, total) if len(ids) > 1 else 1.0)
+
+    def join(self, cue: int, done: dict[int, str]) -> str | None:
+        """Satırın bütün parçaları geldiyse çevirisi."""
+        ids = self.ids(cue)
+        if any(u not in done for u in ids):
+            return None
+        if len(ids) == 1:
+            return wrap(done[ids[0]], SONG_MAX if self.cues[cue].song else LINE_MAX)
+        return "\n".join("-" + " ".join(done[u].split()).lstrip("-–— ") for u in ids)
+
+
 def translate(llm: LLM, cues: list[Cue], terms: list[Term], media: Media | None, title: str,
               progress: Callable[[int, str], None], cancelled: Callable[[], bool] = lambda: False,
               only: list[int] | None = None, on_batch: Callable[[dict[int, str]], None] = lambda lines: None,
@@ -142,48 +201,83 @@ def translate(llm: LLM, cues: list[Cue], terms: list[Term], media: Media | None,
     only: yalnızca bu satırlar. on_batch: her yanıtta çağrılır, böylece iş yarıda kalsa
     bile gelen satırlar kaybolmaz. honorifics: None ise saygı ekleri yazılmaz.
     earlier: yarıda kalan denemede gelmiş, düzeltme turunu bekleyen satırlar.
+
+    LLM'in inatla atladığı satırlar iş bitince llm.warning ile bildirilir, diğer satırlar bundan etkilenmez.
     """
-    todo = list(range(len(cues))) if only is None else sorted(only)
-    text = {i: c.target for i, c in enumerate(cues)}  # bağlam için var olan çeviriler
+    units = _Units(cues)
+    wanted = list(range(len(cues))) if only is None else sorted(only)
+    out: dict[int, str] = {}
+    english = {i: cues[i].source for i in wanted if cues[i].song and only_english(cues[i].source)}
+    if english:  # şarkıdaki İngilizce satırlar çevrilmez
+        out.update(english)
+        on_batch(english)
+    todo = [u for i in wanted if i not in english for u in units.ids(i)]
     names = _names(media)
     system = TRANSLATE.replace("[[saygı]]", honorifics.rules() if honorifics else NO_HONORIFICS)
+    system = system.replace("[[şarkı]]", SONG_RULES if any(cues[units.of[u][0]].song for u in todo) else "")
     system += (f"\nKullanıcının ek isteği: {extra.strip()}" if extra.strip() else "")
-    out: dict[int, str] = {}
+    done: dict[int, str] = {}
     share = 85 if fix else 100
 
-    def line(i: int) -> dict:
-        found = [f"-{romaji}" for _, romaji in honorifics.find(cues[i].source)] if honorifics else []
-        return {"id": i, "text": cues[i].source, "max": _limit(cues[i]), **({"honorifics": found} if found else {})}
+    def line(u: int) -> dict:
+        i, person = units.of[u]
+        found = [f"-{romaji}" for _, romaji in honorifics.find(units.texts[u])] if honorifics and not cues[i].song else []
+        return {"id": u, "text": units.texts[u], "max": units.limit(u),
+                **({"speaker": person + 1} if units.people(i) > 1 else {}), **({"song": True} if cues[i].song else {}),
+                **({"honorifics": found} if found else {})}
 
-    queue, left, stuck = _chunks(todo, llm.batch), [], 0
-    while queue or left:
+    size = llm.batch
+    queue = _chunks(todo, size)
+    left: list[int] = []  # yanıtta atlanan satırlar, en sonda birlikte istenir ki ayrı ayrı istek harcanmasın
+    hard: list[list[int]] = []  # boş yanıt gelen parçalar, küçültülerek yeniden istenir
+    failures, retried = 0, set()
+    while queue or left or hard:
         if cancelled():
             raise Cancelled()
-        if not queue:  # atlanan satırlar en sonda birlikte istenir, her parça için ayrı istek harcanmaz
-            queue, left = _chunks(left, llm.batch), []
+        if not queue:
+            if left:
+                queue, left = _chunks(left, size), []
+            else:
+                queue = [hard.pop(0)]
         ids = queue.pop(0)
-        progress(share * len(out) // len(todo), f"Çevriliyor: {len(out)}/{len(todo)} satır, yanıt bekleniyor…")
+        progress(share * len(done) // len(todo), f"Çevriliyor: {len(done)}/{len(todo)} satır, yanıt bekleniyor…")
         request = json.dumps({
-            "anime": title, "names": names, "glossary": _glossary([cues[i] for i in ids], terms),
-            "context": [{"id": i, "source": cues[i].source, **({"text": t} if (t := out.get(i) or text[i]) else {})}
-                        for i in _context(ids, len(cues))],
-            "lines": [line(i) for i in ids],
+            "anime": title, "names": names, "glossary": _glossary([cues[units.of[u][0]] for u in ids], terms),
+            "context": [{"id": u, "source": units.texts[u], **({"text": t} if (t := done.get(u) or units.before[u]) else {})}
+                        for u in _context(ids, len(units))],
+            "lines": [line(u) for u in ids],
         }, ensure_ascii=False)
         try:
-            new = {i: wrap(v) for i, v in _lines(llm.json(system, request), set(ids)).items()}
+            new = _lines(llm.json(system, request), set(ids))
+        except Refused:
+            new = {}
         except BadAnswer:
             new = {}
             if len(ids) > MIN_BATCH:  # yanıt yarıda kesilmiş olmalı, kalanı daha küçük parçalarla sürdür
                 size = max(MIN_BATCH, len(ids) // 2)
-                queue = _chunks(ids + [i for part in queue for i in part], size)
+                queue = _chunks(ids + [u for part in queue for u in part], size)
                 continue
-        out.update(new)
-        on_batch(new)
-        stuck = stuck + 1 if len(new) < max(1, len(ids) // 10) else 0  # neredeyse hiç ilerlemeyen yanıt
-        left += [i for i in ids if i not in out]
-        if left and stuck == 3:
-            raise LLMError(f"LLM üst üste üç kez eksik yanıt verdi, {len(todo) - len(out)} satır çevrilemedi.")
-        progress(share * len(out) // len(todo), f"Çevriliyor: {len(out)}/{len(todo)} satır")
+        done.update(new)
+        ready = {i: text for i in {units.of[u][0] for u in new} if (text := units.join(i, done)) is not None}
+        out.update(ready)
+        on_batch(ready)
+        rest = [u for u in ids if u not in done]
+        if len(new) >= max(1, len(ids) // 10):
+            left += rest
+        elif rest:
+            failures += 1
+            if failures == FAILURES or failures == 3 and not done:
+                break
+            if len(rest) > 1:  # reddedilen tek satır bütün parçayı boş döndürebilir, bölerek yeri bulunur
+                hard += _chunks(rest, -(-len(rest) // 4))
+            elif rest[0] not in retried:
+                retried.add(rest[0])
+                hard.append(rest)
+                llm.sidestep()
+        progress(share * len(done) // len(todo), f"Çevriliyor: {len(done)}/{len(todo)} satır")
+    missing = len({units.of[u][0] for u in todo if u not in done})
+    if missing and not out:
+        raise LLMError(f"LLM üst üste eksik yanıt verdi, {missing} satır çevrilemedi.")
     if fix:
         try:
             out.update(repair(llm, cues, {**(earlier or {}), **out}, terms,
@@ -191,6 +285,9 @@ def translate(llm: LLM, cues: list[Cue], terms: list[Term], media: Media | None,
                               cancelled, media, on_batch, honorifics))
         except LLMError as exc:  # çeviri tamam, son rötuş yapılamadı diye iş başarısız sayılmasın
             llm.warning = f"Düzeltme turu yapılamadı: {exc}"
+    if missing:
+        llm.warning = (f"LLM {missing} satırı ısrarla çevirmedi. Kontrol sekmesinde \"Çevrilmemiş\" diye görünüyorlar, "
+                       f"seçip F5 ile yeniden deneyebilir veya elle yazabilirsin. {llm.warning}").strip()
     return out
 
 
@@ -221,7 +318,7 @@ def repair(llm: LLM, cues: list[Cue], texts: dict[int, str], terms: list[Term],
         except BadAnswer:
             continue  # bu parça olduğu gibi kalır, sorunlu satırlar Kontrol sekmesinde görünür
         better = {i: text for i, value in _lines(data, set(part)).items()
-                  if len(problems(i, text := wrap(value))) < len(bad[i])}
+                  if len(problems(i, text := wrap(value, SONG_MAX if cues[i].song else LINE_MAX))) < len(bad[i])}
         fixed.update(better)
         on_batch(better)
     progress(100, "Düzeltme bitti.")
