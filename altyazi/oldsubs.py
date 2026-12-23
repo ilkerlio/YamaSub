@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -92,7 +93,8 @@ def _unzip(data: bytes) -> dict[str, bytes]:
 
 def _bsdtar() -> str | None:
     """macOS ve Windows'un kendi tar komutu RAR ve 7z de açar. Linux'ta bsdtar paketi gerekir."""
-    for name in ("bsdtar", "tar"):
+    windows = Path(os.environ.get("SystemRoot", ""), "System32", "tar.exe")  # Git kuruluysa öne GNU tar geçebiliyor
+    for name in ("bsdtar", "tar", str(windows)):
         path = shutil.which(name)
         if path and "bsdtar" in subprocess.run([path, "--version"], capture_output=True, text=True).stdout:
             return path

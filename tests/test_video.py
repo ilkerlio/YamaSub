@@ -80,7 +80,7 @@ def test_inspect(clip, tmp_path):
     info = video.inspect(str(clip))
     assert (info.width, info.height, info.rate, info.matrix) == (160, 90, 24, "bt601")
     assert [t.language for t in info.audio] == ["eng", "jpn"]
-    (tmp_path / "a.mkv").write_text("video değil")
+    (tmp_path / "a.mkv").write_text("video değil", encoding="utf-8")
     with pytest.raises(video.VideoError):
         video.inspect(str(tmp_path / "a.mkv"))
 
@@ -238,6 +238,20 @@ def test_stopping_leaves_no_file(clip, tmp_path):
         video.export(video.Job(str(clip), str(tmp_path / "a.mkv"), "", video.NONE, "faithful"), quiet,
                      lambda: polls.append(1) or len(polls) > 3)
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("model", ["", "faithful"])
+def test_ffmpeg_has_ended_before_its_files_are_deleted(clip, tmp_path, monkeypatch, model):
+    """Windows açık dosyayı sildirmez: iş durdurulunca önce ffmpeg'in kapanması beklenmeli."""
+    started, codes, popen, remove = [], [], video._popen, video._remove
+    monkeypatch.setattr(video, "_popen", lambda *a, **kw: started.append(popen(*a, **kw)) or started[-1])
+    monkeypatch.setattr(video, "_remove", lambda path: codes.append(started[-1].returncode) or remove(path))
+    out = tmp_path / "cikti"
+    out.mkdir()
+    subtitle = video.prepare(DOC, Look(), str(tmp_path), 0, 0)
+    with pytest.raises(Cancelled):
+        video.export(video.Job(str(clip), str(out / "a.mkv"), subtitle, video.BURN, model), quiet, lambda: True)
+    assert started and None not in codes and list(out.iterdir()) == []
 
 
 def test_runs_in_its_own_process(clip, tmp_path):

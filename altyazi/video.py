@@ -155,6 +155,21 @@ def _popen(args: list[str], folder: str, errors, stdin=None) -> subprocess.Popen
                             stdin=stdin or subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors, **flags)
 
 
+def _stop(proc: subprocess.Popen) -> None:
+    """Süreci kapatır ve bitmesini bekler. Windows, açık duran dosyaların silinmesine izin vermez."""
+    proc.kill()
+    proc.wait()
+
+
+def _remove(path: Path) -> None:
+    """Yarım dosyayı siler. Windows, yeni kapanan sürecin dosyasını kısa süre daha kilitli tutabiliyor."""
+    for _ in range(20):
+        try:
+            return path.unlink(missing_ok=True)
+        except PermissionError:
+            time.sleep(0.1)
+
+
 def _sound(job: Job, info: Info, source: int) -> list[str]:
     """Bütün sesler alınır, istenen dildeki başa geçer ve varsayılan olur."""
     first = media.pick_audio(info.audio, job.language)
@@ -222,7 +237,7 @@ def _without_model(job: Job, info: Info, part: str, folder: str, errors, progres
                 progress(min(99, int(100 * done)), "Altyazı videoya yazılıyor…")
         _finish(proc, errors)
     finally:
-        proc.kill()
+        _stop(proc)
     return Result(job.output, info.display, 0)
 
 
@@ -371,7 +386,7 @@ def _with_model(job: Job, info: Info, target: tuple[int, int], part: str, folder
         _finish(proc, errors)
         raise
     finally:
-        proc.kill()
+        _stop(proc)
     return Result(job.output, target, 0, done / max(spent, 0.01), model.engine)
 
 
@@ -406,7 +421,7 @@ def export(job: Job, progress: Callable[[int, str], None], cancelled: Callable[[
                 result = _without_model(job, info, str(part), folder, errors, progress, cancelled)
         part.replace(out)
     finally:
-        part.unlink(missing_ok=True)
+        _remove(part)
     result.seconds = time.monotonic() - began
     return result
 
@@ -464,8 +479,9 @@ def run(job: Job, progress: Callable[[int, str], None], cancelled: Callable[[], 
         child.join(3)
         if child.is_alive():
             child.kill()
+            child.join()
         for leftover in Path(job.output).parent.glob(f"{Path(job.output).stem}.yarim{Path(job.output).suffix}"):
-            leftover.unlink(missing_ok=True)
+            _remove(leftover)
     if job.model and not job.safe:
         progress(0, "Ekran kartıyla çalışmadı, işlemciyle deneniyor…")
         return run(replace(job, safe=True), progress, cancelled)

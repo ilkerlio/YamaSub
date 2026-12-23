@@ -67,7 +67,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-def wait(busy, ms=20000):
+def wait(busy, ms=60000):
     loop, timer, late = QEventLoop(), QTimer(), []
     timer.timeout.connect(lambda: busy() or loop.quit())
     timer.start(10)

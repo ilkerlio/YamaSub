@@ -8,3 +8,4 @@ keyring>=25
 onnxruntime>=1.20   # konuşma, kişi ve müzik ayırma modelleri; faster-whisper da kullanır
 janome>=0.5,<0.6    # şarkı sözlerinin Latin harfli okunuşu
 imageio-ffmpeg>=0.6 # altyazıyı videoya çizen ffmpeg
+tzdata; sys_platform == "win32"   # Windows'ta saat dilimi verisi yok, kota yenilenme saati buna göre hesaplanır
