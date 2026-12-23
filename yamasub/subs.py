@@ -40,6 +40,11 @@ class Document:
     gaps: list[tuple[int, int]] = field(default_factory=list)  # ses var ama yazısı çıkmadı, ms
 
 
+def unix_lines(text: str) -> str:
+    """Windows'ta kaydedilen .srt satırları \\r\\n ile biter. Çevrilmezse iki satırlı yazıların ortasında görünmez bir \\r kalır."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def _read(path: Path) -> pysubs2.SSAFile:
     data = path.read_bytes()
     encodings = ["utf-8-sig", "cp932", "cp1254"]
@@ -51,7 +56,7 @@ def _read(path: Path) -> pysubs2.SSAFile:
         except UnicodeDecodeError:
             continue
         try:
-            return pysubs2.SSAFile.from_string(text)
+            return pysubs2.SSAFile.from_string(unix_lines(text))
         except Exception as exc:  # pysubs2 biçime göre farklı hatalar verir
             raise ValueError("Bu dosya geçerli bir altyazı değil.") from exc
     raise ValueError("Dosyanın karakter kodlaması okunamadı.")

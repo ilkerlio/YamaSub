@@ -4,7 +4,21 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from yamasub import asr, config, evaluate, lines, media, pipeline, quality, sources, subs, terms, translate, voices
+from yamasub import (
+    asr,
+    config,
+    evaluate,
+    lines,
+    media,
+    oldsubs,
+    pipeline,
+    quality,
+    sources,
+    subs,
+    terms,
+    translate,
+    voices,
+)
 from yamasub.llm import LLM, LLMError
 from yamasub.sources import Post
 from yamasub.subs import Cue
@@ -295,6 +309,14 @@ def test_srt_from_scratch(tmp_path):
     doc = subs.Document([Cue(0, 1000, "a", "çğış"), Cue(1000, 2000, "b")])
     assert subs.save(doc, tmp_path / "x.srt") == 1
     assert [c.source for c in subs.load(tmp_path / "x.srt").cues] == ["çğış", "b"]
+
+
+@pytest.mark.parametrize("end", ["\n", "\r\n", "\r"])
+def test_line_endings_of_other_systems(tmp_path, end):
+    text = "1\n00:00:01,000 --> 00:00:02,000\nbir\niki\n\n2\n00:00:03,000 --> 00:00:04,000\ntek\n".replace("\n", end)
+    (tmp_path / "x.srt").write_bytes(text.encode())
+    assert [c.source for c in subs.load(tmp_path / "x.srt").cues] == ["bir\niki", "tek"]
+    assert not any("\r" in line for line in oldsubs._lines(text.encode()))
 
 
 def test_bilingual_export(tmp_path):

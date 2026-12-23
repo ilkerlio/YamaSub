@@ -25,7 +25,7 @@ import pysubs2
 import requests
 
 from .sources import Media, SourceError
-from .subs import SUB_EXTS, Cancelled
+from .subs import SUB_EXTS, Cancelled, unix_lines
 from .terms import fold
 
 API = "https://anisub.co/api"
@@ -61,7 +61,7 @@ def _decode(data: bytes) -> str:
 def _lines(data: bytes) -> list[str]:
     """Konuşma satırları. Şarkı sözü, tabela ve künye satırları alınmaz."""
     try:
-        ssa = pysubs2.SSAFile.from_string(_decode(data))
+        ssa = pysubs2.SSAFile.from_string(unix_lines(_decode(data)))
     except Exception:  # pysubs2 biçime göre farklı hatalar verir
         return []
     out = []

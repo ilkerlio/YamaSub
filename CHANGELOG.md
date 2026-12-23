@@ -5,6 +5,7 @@
 - Renamed from Altyazı Asistanı to YamaSub, with an icon, a start screen and an about box. Settings, saved API keys and
   the downloaded speech model move over on first start.
 - English README, changelog and a demo recording.
+- Fixed: two-line captions in .srt files saved on Windows kept an invisible character between the lines.
 - Fixed: running the tests overwrote the API key saved in the system keychain.
 - Fixed on Windows: stopping a video export could leave a partial file behind.
 - Fixed on Windows: RAR and 7z files could not be opened when Git's own `tar` came first in the path.
