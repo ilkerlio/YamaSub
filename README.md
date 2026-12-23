@@ -9,7 +9,6 @@
 
 <p align="center">
   <a href="https://github.com/ilkerlio/YamaSub/actions/workflows/test.yml"><img src="https://github.com/ilkerlio/YamaSub/actions/workflows/test.yml/badge.svg" alt="tests"></a>
-  <a href="https://github.com/ilkerlio/YamaSub/releases"><img src="https://img.shields.io/github/v/release/ilkerlio/YamaSub" alt="release"></a>
   <img src="https://img.shields.io/badge/python-3.12%20%7C%203.13-3776ab" alt="Python 3.12 | 3.13">
   <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-555" alt="macOS | Windows | Linux">
 </p>
