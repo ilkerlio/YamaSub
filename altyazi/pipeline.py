@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
 
 import requests
 
-from . import asr, config, forums, honorifics, media as media_file, oldsubs, project, songs, sources, subs
+from . import asr, config, forums, honorifics, oldsubs, project, songs, sources, subs
+from . import media as media_file
 from .config import Settings
 from .glossary import Glossary, series_key
 from .llm import LLM

@@ -6,7 +6,7 @@ Deezer'ın Spleeter modelinin ses ağı kullanılır. Model 44,1 kHz için eğit
 
 from __future__ import annotations
 
-from typing import Callable
+from collections.abc import Callable
 
 import numpy as np
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from functools import lru_cache
+from functools import cache, lru_cache
 
 import numpy as np
 from PySide6.QtCore import QPointF, Qt
@@ -11,7 +11,7 @@ from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetricsF, QImage, Q
 from ..style import BUNDLED, SIDE_MARGIN, Look, SongLook
 
 
-@lru_cache(maxsize=None)
+@cache
 def _family(name: str) -> str:
     """Programla gelen fontu yükler ve Qt'nin verdiği adı döner."""
     file = BUNDLED.get(name)

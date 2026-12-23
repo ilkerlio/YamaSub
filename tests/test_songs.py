@@ -8,6 +8,7 @@ import subprocess
 import numpy as np
 import pysubs2
 import pytest
+from test_core import FakeHTTP, Reply, chat
 
 from altyazi import asr, config, lines, media, pipeline, project, quality, songs, subs, translate, video, vocals, voices
 from altyazi.lines import Word
@@ -16,7 +17,6 @@ from altyazi.romaji import english, kana, only_english, romanize
 from altyazi.songs import ENDING, OPENING, Library, Section
 from altyazi.style import Look, SongLook
 from altyazi.subs import Cue, Document
-from test_core import FakeHTTP, Reply, chat
 
 SONG = [Cue(0, 4000, "これは見本の文字です", song=OPENING, romaji="Kore wa mihon no moji desu"),
         Cue(4000, 8000, "Test line only", song=OPENING, romaji="Test line only"),

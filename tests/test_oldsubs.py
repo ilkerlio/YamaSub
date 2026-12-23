@@ -6,6 +6,7 @@ import subprocess
 import zipfile
 
 import pytest
+from test_core import FakeHTTP, Reply, chat
 
 from altyazi import config, oldsubs, pipeline
 from altyazi.llm import LLM
@@ -13,7 +14,6 @@ from altyazi.oldsubs import Library, OldSub
 from altyazi.sources import Media, Post, SourceError
 from altyazi.subs import Cue
 from altyazi.terms import MIXED, STRONG, OldText, Term, decide
-from test_core import FakeHTTP, Reply, chat
 
 SRT = "1\n00:00:01,000 --> 00:00:02,000\n{}\n"
 ASS = """[Script Info]
@@ -157,7 +157,7 @@ class AniSub(FakeHTTP):
         if self.status != 200:
             return Reply(self.status)
         if url.endswith("/me"):
-            return Reply(body={"success": True, "data": {"user_name": "ilker"}})
+            return Reply(body={"success": True, "data": {"user_name": "deneme"}})
         if url.endswith("/download"):
             assert "/integrations/" in url  # uygulamalar için olan adres
             return Reply(body={"success": True, "data": {"download_url": "https://cdn.anisub.co/x.zip",
@@ -217,7 +217,7 @@ def test_problems_do_not_stop_the_research(tmp_path):
     assert subs == [] and warnings == ["AniSub: token geçersiz"]
     with pytest.raises(SourceError, match="günlük istek sınırı"):
         oldsubs.check_token("t", AniSub([], 429))
-    assert oldsubs.check_token("t", AniSub([])) == "ilker"
+    assert oldsubs.check_token("t", AniSub([])) == "deneme"
 
 
 def test_research_uses_old_translations(tmp_path):

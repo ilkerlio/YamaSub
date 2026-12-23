@@ -8,8 +8,8 @@ from __future__ import annotations
 import hashlib
 import shutil
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
 
 import requests
 
@@ -137,7 +137,7 @@ def ensure_model(name: str, progress: Callable[[int, str], None], cancelled: Cal
                 progress(min(99, 100 * have // total), f"Bağlantı kesildi, yeniden deneniyor ({failures})…")
                 for _ in range(min(20, 2 ** failures)):
                     if cancelled():
-                        raise Cancelled()
+                        raise Cancelled() from None
                     sleep(1)
         expected = (f.get("lfs") or {}).get("oid")
         if part.stat().st_size != f["size"] or (expected and _sha256(part) != expected):

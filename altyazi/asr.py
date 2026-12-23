@@ -12,8 +12,8 @@ Opening ve ending konuşmadan ayrı dinlenir (songs).
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable
 
 import numpy as np
 
@@ -106,6 +106,8 @@ class Listener:
         try:
             self._load()
         except RuntimeError:  # CUDA kütüphaneleri eksik
+            if self.device == "cpu":
+                raise
             self._leave_cuda(progress)
 
     def _load(self):
@@ -115,8 +117,6 @@ class Listener:
                                   compute_type="int8_float16" if self.device == "cuda" else "int8")
 
     def _leave_cuda(self, progress: Progress):
-        if self.device == "cpu":
-            raise
         progress(0, "Ekran kartı kullanılamadı, işlemciyle devam ediliyor…")
         self.device = "cpu"
         self._load()
@@ -138,6 +138,8 @@ class Listener:
         try:
             return self._listen(np.concatenate(parts), options, back, progress, note)
         except RuntimeError:  # belleği yetmedi veya sürücü sorunu
+            if self.device == "cpu":
+                raise
             self._leave_cuda(progress)
             return self._listen(np.concatenate(parts), options, back, progress, note)
 

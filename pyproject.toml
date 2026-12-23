@@ -1,0 +1,16 @@
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "PLE"]
+ignore = [
+    "E501",  # Japonca harfler iki sütun sayıldığı için ölçüm yanıltıyor
+    "B905",  # zip'lerin çoğu bilerek kısa olanda duruyor
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["E402", "E731", "E741", "B008"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

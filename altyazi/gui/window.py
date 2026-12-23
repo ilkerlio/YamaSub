@@ -11,15 +11,47 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction, QBrush, QColor, QKeySequence
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit,
-    QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QSplitter,
-    QTableWidget, QTableWidgetItem, QTabWidget, QTextBrowser, QVBoxLayout, QWidget,
+    QAbstractItemView,
+    QComboBox,
+    QDialog,
+    QFileDialog,
+    QHBoxLayout,
+    QHeaderView,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QProgressBar,
+    QPushButton,
+    QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
+    QTabWidget,
+    QTextBrowser,
+    QVBoxLayout,
+    QWidget,
 )
 
 from .. import (
-    asr, config, evaluate, glossary, honorifics, media as media_file, oldsubs, pipeline, project, quality, romaji, songs,
-    sources, subs,
+    asr,
+    config,
+    evaluate,
+    glossary,
+    honorifics,
+    oldsubs,
+    pipeline,
+    project,
+    quality,
+    romaji,
+    songs,
+    sources,
+    subs,
 )
+from .. import media as media_file
 from ..llm import LLM
 from ..subs import Cue
 from ..terms import MANUAL, MIXED, STRONG, WEAK, Term, consistency

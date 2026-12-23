@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from typing import Iterable
+from collections.abc import Iterable
 
 from .terms import MANUAL, TURKISH_SUFFIX, Term, fold
 

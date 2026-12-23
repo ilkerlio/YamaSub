@@ -13,12 +13,12 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from pathlib import Path
 from queue import Queue
 from threading import Thread
-from typing import Callable, Iterable, Iterator
 
 import av
 import numpy as np

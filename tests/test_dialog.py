@@ -3,13 +3,13 @@ import json
 
 import numpy as np
 import pytest
+from test_core import FakeHTTP, Reply, chat
 
 from altyazi import asr, lines, quality, subs, translate, vocals, voices
 from altyazi.lines import Word
 from altyazi.llm import LLM
 from altyazi.subs import Cue
 from altyazi.voices import DIFFERENT, RATE, SAME, STEP, UNSURE, Activity
-from test_core import FakeHTTP, Reply, chat
 
 
 def activity(*spans, length=20.0, changes=()):

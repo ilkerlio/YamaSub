@@ -3,13 +3,13 @@ import json
 import re
 
 import pytest
+from test_core import CUES, FakeHTTP, translator
 
 from altyazi import config, forums, pipeline
-from altyazi.subs import Cancelled
 from altyazi.forums import SITES, Robots, matches, spread, title_keys
 from altyazi.llm import LLM
 from altyazi.sources import SourceError
-from test_core import CUES, FakeHTTP, translator
+from altyazi.subs import Cancelled
 
 DH, KR, TL = SITES
 

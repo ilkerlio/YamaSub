@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import replace
-from typing import Callable
 
 from .honorifics import NO_HONORIFICS, REPAIR_RULES, Honorifics
 from .llm import LLM, BadAnswer, LLMError, Refused

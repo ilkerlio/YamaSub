@@ -472,6 +472,7 @@ def test_transcribe_falls_back_to_cpu(monkeypatch):
             return iter([seg]), NS(duration=2.0, language="ja")
 
     import numpy as np
+
     from altyazi import models
     monkeypatch.setattr(models, "ensure_model", lambda name, p, c: name)
     monkeypatch.setattr(media, "probe", lambda p: [media.Track(0, "audio", "jpn", "", "aac")])

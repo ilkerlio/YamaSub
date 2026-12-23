@@ -1,10 +1,11 @@
 """Yoğun modeller (503) arasında dönüş: beklemeden sıradakine geçer, dinlenen iyi modele geri döner."""
 import pytest
 import requests
-
-from altyazi import config, evaluate, llm as module
-from altyazi.llm import LLM, LLMError
 from test_core import CUES, NAKAMA, FakeHTTP, Reply, chat, translator
+
+from altyazi import config, evaluate
+from altyazi import llm as module
+from altyazi.llm import LLM, LLMError
 
 STRONG, WEAK = ["a", "b"], ["c-lite"]
 
