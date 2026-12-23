@@ -5,7 +5,7 @@ from __future__ import annotations
 from bisect import bisect_right
 
 from PySide6.QtCore import QRectF, Qt, QUrl, Signal
-from PySide6.QtGui import QBrush, QPainter, QPixmap
+from PySide6.QtGui import QBrush, QIcon, QPainter, QPixmap
 from PySide6.QtMultimedia import QAudioOutput, QMediaMetaData, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QGraphicsVideoItem
 from PySide6.QtWidgets import (
@@ -23,7 +23,24 @@ from PySide6.QtWidgets import (
 
 from ..style import Look
 from ..subs import Cue, format_time, song_lines
-from . import caption
+from . import ICONS, caption
+
+
+class Cover(QWidget):
+    """Video açılana kadar siyah kutunun yerinde duran kapak."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_StyledBackground)
+        self.setStyleSheet("Cover { background: #0c0a20 } QLabel { color: white; font-size: 22px; font-weight: 600 }")
+        icon = QLabel(alignment=Qt.AlignCenter)
+        icon.setPixmap(QIcon(str(ICONS / "yamasub.png")).pixmap(104, 104))
+        layout = QVBoxLayout(self)
+        layout.setSpacing(10)
+        layout.addStretch()
+        layout.addWidget(icon)
+        layout.addWidget(QLabel("YamaSub", alignment=Qt.AlignCenter))
+        layout.addStretch()
 
 
 class Player(QWidget):
@@ -56,6 +73,7 @@ class Player(QWidget):
         self.view.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.view.setMinimumHeight(180)
         self.view.setFrameShape(QGraphicsView.NoFrame)
+        self.cover = Cover(self.view)
 
         self.b_play = QPushButton("Oynat")
         self.b_play.clicked.connect(self.toggle)
@@ -90,6 +108,7 @@ class Player(QWidget):
         self.player.stop()
         self.pending, self.path = -1, path
         self.b_play.setEnabled(bool(path))
+        self.cover.setVisible(not path)
         self.player.setSource(QUrl.fromLocalFile(path) if path else QUrl())
         if path:
             self.player.pause()  # siyah ekran yerine ilk kareyi gösterir
@@ -158,6 +177,7 @@ class Player(QWidget):
         text = [cue.target, cue.source, "\n".join(x for x in (cue.target, cue.source) if x)][self.mode.currentIndex()]
         size = self.view.viewport().size()
         w, h = max(1, size.width()), max(1, size.height())
+        self.cover.resize(w, h)
         self.scene.setSceneRect(QRectF(0, 0, w, h))
         self.video.setSize(QRectF(0, 0, w, h).size())
         native = self.video.nativeSize()

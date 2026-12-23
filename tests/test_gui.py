@@ -13,9 +13,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 QtWidgets = pytest.importorskip("PySide6.QtWidgets")
 from PySide6.QtCore import QEventLoop, QTimer  # noqa: E402
 
-from altyazi import config, evaluate, pipeline, project, songs, sources, subs, video  # noqa: E402
-from altyazi.gui import dialogs, export, window  # noqa: E402
-from altyazi.llm import LLM  # noqa: E402
+from yamasub import HOME, __version__, config, evaluate, gui, pipeline, project, songs, sources, subs, video  # noqa: E402
+from yamasub.gui import dialogs, export, window  # noqa: E402
+from yamasub.llm import LLM  # noqa: E402
 
 EXAMPLES = Path(__file__).parent.parent / "ornek"
 TERMS = {"terms": [
@@ -117,6 +117,18 @@ def open_example(w):
     w.load_path(EXAMPLES / "ornek.srt")
     wait(lambda: w.worker)
     w.imported = sources.import_file(EXAMPLES / "ornek_forum.txt")
+
+
+def test_name_icon_and_cover(app, monkeypatch):
+    gui.dress(QtWidgets.QApplication.instance())
+    assert app.windowTitle() == "YamaSub" and not QtWidgets.QApplication.windowIcon().isNull()
+    assert app.player.cover.isVisible() and app.player.cover.size() == app.player.view.viewport().size()
+    shown = []
+    monkeypatch.setattr(window.QMessageBox, "about", lambda *a: shown.append(a[-1]))
+    app.about()
+    assert __version__ in shown[0] and HOME in shown[0]
+    open_example(app)  # yanındaki video da açılır
+    assert not app.player.cover.isVisible()
 
 
 def test_full_flow(app, tmp_path, monkeypatch):

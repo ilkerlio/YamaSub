@@ -4,11 +4,11 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from altyazi import asr, config, evaluate, lines, media, pipeline, quality, sources, subs, terms, translate, voices
-from altyazi.llm import LLM, LLMError
-from altyazi.sources import Post
-from altyazi.subs import Cue
-from altyazi.terms import MANUAL, MIXED, STRONG, WEAK, Term, contains, decide
+from yamasub import asr, config, evaluate, lines, media, pipeline, quality, sources, subs, terms, translate, voices
+from yamasub.llm import LLM, LLMError
+from yamasub.sources import Post
+from yamasub.subs import Cue
+from yamasub.terms import MANUAL, MIXED, STRONG, WEAK, Term, contains, decide
 
 
 class Reply:
@@ -259,7 +259,7 @@ def test_research_survives_failed_sources():
 
 
 def test_known_terms_are_kept_and_not_asked_again(tmp_path):
-    from altyazi.glossary import Glossary
+    from yamasub.glossary import Glossary
     store = Glossary(tmp_path / "s.json")
     store.update("test", "Test", [Term("仲間", ["yoldaş"], chosen="yoldaş", status=MANUAL),
                                   Term("隊長", ["kaptan"], chosen="kaptan", status=STRONG)])
@@ -473,7 +473,7 @@ def test_transcribe_falls_back_to_cpu(monkeypatch):
 
     import numpy as np
 
-    from altyazi import models
+    from yamasub import models
     monkeypatch.setattr(models, "ensure_model", lambda name, p, c: name)
     monkeypatch.setattr(media, "probe", lambda p: [media.Track(0, "audio", "jpn", "", "aac")])
     monkeypatch.setattr(media, "load_audio", lambda *a: np.zeros(16000, dtype=np.float32))
@@ -497,10 +497,29 @@ def test_secrets_never_reach_settings_file(tmp_path, monkeypatch):
     assert "cok-gizli" not in config.config_path().read_text(encoding="utf-8")
 
 
+def test_settings_and_keys_follow_the_new_name(tmp_path, monkeypatch, keychain):
+    """1.5.0'da programın adı değişti: eski ayarlar, indirilen model ve anahtarlar kaybolmamalı."""
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setattr(config, "_session", {})
+    old = tmp_path / "AltyaziAsistani"
+    (old / "modeller").mkdir(parents=True)
+    (old / "modeller" / "model.bin").write_bytes(b"x")
+    (old / "ayarlar.json").write_text('{"max_terms": 7}', encoding="utf-8")
+    keychain["AltyaziAsistani", "llm_key"] = "eski"
+    assert config.load().max_terms == 7 and config.get_secret("llm_key") == "eski"
+    assert not old.exists() and (tmp_path / "YamaSub" / "modeller" / "model.bin").exists()
+    assert keychain["YamaSub", "llm_key"] == "eski"
+    config.set_secret("llm_key", "")  # yeni adla silinen anahtar eskisinden geri gelmez
+    monkeypatch.setattr(config, "_session", {})
+    assert config.get_secret("llm_key") == ""
+    old.mkdir()  # eski sürüm yeniden açılırsa yeni ayarların üzerine yazılmaz
+    assert config.load().max_terms == 7
+
+
 # --- proje ve sözlük ---
 
 def test_project_round_trip(tmp_path):
-    from altyazi import project
+    from yamasub import project
     src = tmp_path / "a.ass"
     subs.save(subs.Document([Cue(0, 1000, "", "x")]), src)
     doc = subs.load(src)
@@ -519,7 +538,7 @@ def test_project_round_trip(tmp_path):
 
 
 def test_glossary_files(tmp_path):
-    from altyazi import glossary
+    from yamasub import glossary
     terms = [Term("仲間", ["nakama"], "nakama", "bağ", chosen="nakama", status=STRONG, counts={"nakama": 5})]
     glossary.export_csv(terms, tmp_path / "s.csv")
     back = glossary.import_csv(tmp_path / "s.csv")

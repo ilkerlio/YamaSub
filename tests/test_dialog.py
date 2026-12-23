@@ -5,11 +5,11 @@ import numpy as np
 import pytest
 from test_core import FakeHTTP, Reply, chat
 
-from altyazi import asr, lines, quality, subs, translate, vocals, voices
-from altyazi.lines import Word
-from altyazi.llm import LLM
-from altyazi.subs import Cue
-from altyazi.voices import DIFFERENT, RATE, SAME, STEP, UNSURE, Activity
+from yamasub import asr, lines, quality, subs, translate, vocals, voices
+from yamasub.lines import Word
+from yamasub.llm import LLM
+from yamasub.subs import Cue
+from yamasub.voices import DIFFERENT, RATE, SAME, STEP, UNSURE, Activity
 
 
 def activity(*spans, length=20.0, changes=()):

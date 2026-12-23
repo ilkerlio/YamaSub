@@ -8,12 +8,12 @@ import zipfile
 import pytest
 from test_core import FakeHTTP, Reply, chat
 
-from altyazi import config, oldsubs, pipeline
-from altyazi.llm import LLM
-from altyazi.oldsubs import Library, OldSub
-from altyazi.sources import Media, Post, SourceError
-from altyazi.subs import Cue
-from altyazi.terms import MIXED, STRONG, OldText, Term, decide
+from yamasub import config, oldsubs, pipeline
+from yamasub.llm import LLM
+from yamasub.oldsubs import Library, OldSub
+from yamasub.sources import Media, Post, SourceError
+from yamasub.subs import Cue
+from yamasub.terms import MIXED, STRONG, OldText, Term, decide
 
 SRT = "1\n00:00:01,000 --> 00:00:02,000\n{}\n"
 ASS = """[Script Info]

@@ -5,11 +5,11 @@ import re
 import pytest
 from test_core import CUES, FakeHTTP, translator
 
-from altyazi import config, forums, pipeline
-from altyazi.forums import SITES, Robots, matches, spread, title_keys
-from altyazi.llm import LLM
-from altyazi.sources import SourceError
-from altyazi.subs import Cancelled
+from yamasub import config, forums, pipeline
+from yamasub.forums import SITES, Robots, matches, spread, title_keys
+from yamasub.llm import LLM
+from yamasub.sources import SourceError
+from yamasub.subs import Cancelled
 
 DH, KR, TL = SITES
 
@@ -29,7 +29,7 @@ def test_robots_rules():
     assert ok("/t/one-piece/991.json?page=2") and ok("/x/acik/1") and ok("/sonra") and ok("/")
     assert not any(map(ok, ("/ara?q=1", "/c?api_key=1", "/t/a/9.rss", "/x/b", "/son")))
     assert r.delay == 5
-    assert not Robots("User-agent: AltyaziAsistani\nDisallow: /\n\nUser-agent: *\nAllow: /").allows("https://a.com/")
+    assert not Robots("User-agent: YamaSub\nDisallow: /\n\nUser-agent: *\nAllow: /").allows("https://a.com/")
     assert not Robots("User-agent: a\nUser-agent: *\nDisallow: /").allows("https://a.com/")
 
 
@@ -54,7 +54,7 @@ def dh_post(user, text):
 
 
 def web(url, kw):
-    assert "AltyaziAsistani" in kw["headers"]["User-Agent"]
+    assert "YamaSub" in kw["headers"]["User-Agent"]
     if url.endswith("/robots.txt"):
         return Page("User-agent: *\nDisallow: /ara\n")
     if "donanimhaber" in url:

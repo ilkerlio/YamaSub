@@ -3,9 +3,9 @@ import pytest
 import requests
 from test_core import CUES, NAKAMA, FakeHTTP, Reply, chat, translator
 
-from altyazi import config, evaluate
-from altyazi import llm as module
-from altyazi.llm import LLM, LLMError
+from yamasub import config, evaluate
+from yamasub import llm as module
+from yamasub.llm import LLM, LLMError
 
 STRONG, WEAK = ["a", "b"], ["c-lite"]
 

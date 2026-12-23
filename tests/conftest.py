@@ -1,5 +1,6 @@
 import os
 
+import keyring
 import pytest
 import requests
 
@@ -15,6 +16,15 @@ def no_real_network(monkeypatch):
         assert request.url.startswith(("http://127.0.0.1", "http://localhost")), f"gerçek ağ isteği: {request.url}"
         return send(self, request, **kw)
     monkeypatch.setattr(requests.Session, "send", guarded)
+
+
+@pytest.fixture(autouse=True)
+def keychain(monkeypatch):
+    """Testler kullanıcının anahtar kasasına dokunmasın, yoksa kayıtlı API key'inin üzerine yazarlar."""
+    store = {}
+    monkeypatch.setattr(keyring, "get_password", lambda service, name: store.get((service, name)))
+    monkeypatch.setattr(keyring, "set_password", lambda service, name, value: store.update({(service, name): value}))
+    return store
 
 
 @pytest.fixture(autouse=True)

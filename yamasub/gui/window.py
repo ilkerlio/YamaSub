@@ -37,6 +37,8 @@ from PySide6.QtWidgets import (
 )
 
 from .. import (
+    HOME,
+    __version__,
     asr,
     config,
     evaluate,
@@ -269,6 +271,8 @@ class MainWindow(QMainWindow):
         m = bar.addMenu("Araçlar")
         self.a_compare = self._action(m, "Değerlendirme raporu…", self.run_compare)
         self.a_settings = self._action(m, "Ayarlar…", self.open_settings, QKeySequence.Preferences)
+        m.addSeparator()
+        self._action(m, "YamaSub hakkında", self.about).setMenuRole(QAction.AboutRole)
 
     def _refresh(self):
         busy = self.worker is not None
@@ -287,12 +291,17 @@ class MainWindow(QMainWindow):
         self.bar.setVisible(busy)
         self.b_cancel.setVisible(busy)
         name = self.project_path or self.path
-        self.setWindowTitle(("• " if self.dirty else "") + (f"{name.name} - " if name else "") + "Altyazı Asistanı")
+        self.setWindowTitle(("• " if self.dirty else "") + (f"{name.name} - " if name else "") + "YamaSub")
 
     def _refresh_fix(self):
         n = len(self.fixable)
         self.b_fix.setText(f"Sorunlu {n} satırı LLM'e düzelttir" if n else "Düzeltilecek satır yok")
         self.b_fix.setEnabled(bool(n) and self.worker is None)
+
+    def about(self):
+        QMessageBox.about(self, "YamaSub", f"""<h3>YamaSub {__version__}</h3>
+            <p>Anime bölümlerini Türkçe altyazıya çevirir. Adı, Japon efsanelerinde sesine yankıyla cevap veren
+            dağ ruhu <i>yamabiko</i>'dan gelir.</p><p><a href="{HOME}">{HOME.removeprefix("https://")}</a></p>""")
 
     def _ask(self, title: str, text: str) -> bool:
         return QMessageBox.question(self, title, text) == QMessageBox.Yes

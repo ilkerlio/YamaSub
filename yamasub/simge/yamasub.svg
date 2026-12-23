@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="yamasub">
+<defs><clipPath id="k"><rect width="1024" height="1024" rx="230"/></clipPath><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3b2f8f"/><stop offset="1" stop-color="#171341"/></linearGradient>
+<linearGradient id="s" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff8a5c"/><stop offset="1" stop-color="#ff3f5f"/></linearGradient>
+<linearGradient id="d" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8f88ff"/><stop offset="1" stop-color="#4a41c4"/></linearGradient>
+<clipPath id="m"><path d="M132 628 C290 560 382 424 446 268 C462 250 480 262 496 268 C512 274 524 254 544 256 C560 258 570 256 578 268 C642 424 734 560 892 628 Z"/></clipPath><clipPath id="u"><rect width="1024" height="612"/></clipPath></defs>
+<g clip-path="url(#k)"><rect width="1024" height="1024" fill="url(#g)"/><circle cx="512" cy="386" r="258" fill="url(#s)" clip-path="url(#u)"/><path d="M132 628 C290 560 382 424 446 268 C462 250 480 262 496 268 C512 274 524 254 544 256 C560 258 570 256 578 268 C642 424 734 560 892 628 Z" fill="url(#d)"/>
+<path clip-path="url(#m)" fill="#fff" d="M0 0H1024V470H700L628 396L574 470L512 402L450 470L396 396L324 470H0Z"/>
+<rect x="202" y="684" width="620" height="60" rx="30" fill="#fff"/><rect x="297" y="776" width="430" height="60" rx="30" fill="#a9a3ff"/>
+<rect x="392" y="868" width="240" height="60" rx="30" fill="#5d55d0"/></g></svg>

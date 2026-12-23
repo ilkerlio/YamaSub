@@ -7,8 +7,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from altyazi import models
-from altyazi.subs import Cancelled
+from yamasub import models
+from yamasub.subs import Cancelled
 
 BLOB = bytes(range(256)) * 12000  # yaklaşık 3 MB
 FILES = {"config.json": b"{}", "tokenizer.json": b"{}", "vocabulary.json": b"[]", "model.bin": BLOB, "README.md": b"x"}

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+from contextlib import suppress
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
 from .style import Look, SongLook
 
-SERVICE = "AltyaziAsistani"
+SERVICE = "YamaSub"
+OLD_SERVICE = "AltyaziAsistani"  # 1.5.0'dan önceki ad, ayarları ve anahtarları yeni ada taşınır
 # Kasadaki ad -> kasa yoksa bakılacak ortam değişkeni
 SECRETS = {"llm_key": "LLM_API_KEY", "x_token": "X_BEARER_TOKEN", "backup_key": "BACKUP_LLM_API_KEY",
            "anisub_token": "ANISUB_TOKEN"}
@@ -74,9 +76,20 @@ class Settings:
         return [m.strip() for m in self.fallback_models.split(",") if m.strip()]
 
 
+def _folder() -> Path:
+    """Ayar klasörü. Eski adla açılmışsa bütünüyle taşınır, çünkü indirilen ses modeli de içindedir."""
+    base = Path(os.environ.get("APPDATA") or Path.home() / ".config")
+    new, old = base / SERVICE, base / OLD_SERVICE
+    if old.is_dir() and not new.exists():
+        try:
+            old.rename(new)
+        except OSError:  # Windows'ta bir dosyası açık olabilir, sonraki açılışta taşınır
+            return old
+    return new
+
+
 def config_path() -> Path:
-    base = os.environ.get("APPDATA") or os.path.join(Path.home(), ".config")
-    return Path(base) / SERVICE / "ayarlar.json"
+    return _folder() / "ayarlar.json"
 
 
 def topic_cache_path() -> Path:
@@ -120,13 +133,22 @@ def save(settings: Settings) -> None:
     path.write_text(json.dumps(asdict(settings), indent=2), encoding="utf-8")
 
 
+def _stored(name: str) -> str | None:
+    import keyring
+
+    value = keyring.get_password(SERVICE, name)
+    if value is None and (old := keyring.get_password(OLD_SERVICE, name)):
+        with suppress(Exception):
+            keyring.set_password(SERVICE, name, old)
+        return old
+    return value
+
+
 def get_secret(name: str) -> str:
     if name in _session:
         return _session[name]
     try:
-        import keyring
-
-        value = keyring.get_password(SERVICE, name)
+        value = _stored(name)
     except Exception:  # kasa bulunamadı
         value = None
     return value or os.environ.get(SECRETS[name], "")

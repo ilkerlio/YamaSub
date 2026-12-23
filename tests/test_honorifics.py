@@ -4,12 +4,12 @@ import json
 import pytest
 from test_core import FakeHTTP, chat
 
-from altyazi import config, pipeline, quality, translate
-from altyazi.honorifics import Honorifics, active_terms, build, is_honorific
-from altyazi.llm import LLM
-from altyazi.sources import Media
-from altyazi.subs import Cue
-from altyazi.terms import MANUAL, STRONG, Term
+from yamasub import config, pipeline, quality, translate
+from yamasub.honorifics import Honorifics, active_terms, build, is_honorific
+from yamasub.llm import LLM
+from yamasub.sources import Media
+from yamasub.subs import Cue
+from yamasub.terms import MANUAL, STRONG, Term
 
 NAMES = [("Tanjirou Kamado", "竈門炭治郎"), ("Nanoha Takamachi", "高町なのは"), ("Rin Toosaka", "遠坂凛"),
          ("Monkey D. Luffy", "モンキー・D・ルフィ"), ("Mother", "母"), ("Manager", "店長")]

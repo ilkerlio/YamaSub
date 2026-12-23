@@ -10,13 +10,13 @@ import pysubs2
 import pytest
 from test_core import FakeHTTP, Reply, chat
 
-from altyazi import asr, config, lines, media, pipeline, project, quality, songs, subs, translate, video, vocals, voices
-from altyazi.lines import Word
-from altyazi.llm import LLM
-from altyazi.romaji import english, kana, only_english, romanize
-from altyazi.songs import ENDING, OPENING, Library, Section
-from altyazi.style import Look, SongLook
-from altyazi.subs import Cue, Document
+from yamasub import asr, config, lines, media, pipeline, project, quality, songs, subs, translate, video, vocals, voices
+from yamasub.lines import Word
+from yamasub.llm import LLM
+from yamasub.romaji import english, kana, only_english, romanize
+from yamasub.songs import ENDING, OPENING, Library, Section
+from yamasub.style import Look, SongLook
+from yamasub.subs import Cue, Document
 
 SONG = [Cue(0, 4000, "これは見本の文字です", song=OPENING, romaji="Kore wa mihon no moji desu"),
         Cue(4000, 8000, "Test line only", song=OPENING, romaji="Test line only"),
@@ -330,7 +330,7 @@ def test_preview_matches_the_saved_song(tmp_path):
         pytest.skip("bu ffmpeg altyazı çizemiyor")
     from PySide6 import QtWidgets
 
-    from altyazi.gui import caption
+    from yamasub.gui import caption
     QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     look = Look(song=SongLook(fade=0))
     subs.save(Document(DONE[:1]), tmp_path / "a.ass", look=look)
@@ -350,7 +350,7 @@ def test_preview_matches_the_saved_song(tmp_path):
 
 
 def test_media_number_for_aniskip_is_saved(tmp_path):
-    from altyazi import sources
+    from yamasub import sources
     http = FakeHTTP(lambda *_: Reply(body={"data": {"Media": {
         "id": 1, "idMal": 99, "title": {"english": None, "romaji": "T", "native": None}, "characters": {"nodes": []}}}}))
     m = sources.anilist_media("t", http)

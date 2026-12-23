@@ -9,9 +9,9 @@ import av
 import numpy as np
 import pytest
 
-from altyazi import cli, config, upscale, video
-from altyazi.style import Look
-from altyazi.subs import Cancelled, Cue, Document
+from yamasub import cli, config, upscale, video
+from yamasub.style import Look
+from yamasub.subs import Cancelled, Cue, Document
 
 DOC = Document([Cue(0, 5000, "x", "Merhaba dünya\nikinci satır")])
 

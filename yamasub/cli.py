@@ -103,7 +103,7 @@ def _video(args) -> int:
 
 
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(prog="main.py", description="Altyazı Asistanı")
+    parser = argparse.ArgumentParser(prog="main.py", description="YamaSub: anime altyazısı")
     commands = parser.add_subparsers(dest="command", required=True)
     f = commands.add_parser("forum", help="forumları dener")
     f.add_argument("anime")

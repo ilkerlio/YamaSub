@@ -22,11 +22,12 @@ from urllib.parse import urljoin, urlsplit
 import requests
 from bs4 import BeautifulSoup, NavigableString
 
+from . import HOME, __version__
 from .sources import Post, SourceError
 from .subs import Cancelled
 from .terms import fold
 
-USER_AGENT = "AltyaziAsistani/1.0 (kisisel altyazi araci; terim sayimi)"
+USER_AGENT = f"YamaSub/{__version__} (+{HOME})"
 DELAY = 2.0  # aynı siteye iki istek arası, saniye
 CATEGORY_PAGES = 8
 TOPICS_PER_SITE = 4
@@ -55,7 +56,7 @@ SITES = [
 # urllib.robotparser yol içindeki * ve $ işaretlerini desteklemediği için küçük bir sürümü burada.
 
 class Robots:
-    def __init__(self, text: str, agent: str = "altyaziasistani"):
+    def __init__(self, text: str, agent: str = "yamasub"):
         groups: dict[str, list[tuple[bool, str]]] = {}
         delays: dict[str, float] = {}
         names: list[str] = []

@@ -10,7 +10,7 @@ if errorlevel 1 (
   copy /y requirements.txt .venv\kuruldu.txt >nul
 )
 .venv\Scripts\python -m pip install pyinstaller || (pause & exit /b 1)
-.venv\Scripts\pyinstaller --noconfirm --windowed --name AltyaziAsistani --collect-data faster_whisper --add-data altyazi/fontlar:altyazi/fontlar --add-data altyazi/modeller:altyazi/modeller --collect-all imageio_ffmpeg --collect-all janome --collect-submodules keyring.backends --copy-metadata keyring main.py || (pause & exit /b 1)
+.venv\Scripts\pyinstaller --noconfirm --windowed --name YamaSub --icon yamasub/simge/yamasub.ico --add-data yamasub/simge:yamasub/simge --collect-data faster_whisper --add-data yamasub/fontlar:yamasub/fontlar --add-data yamasub/modeller:yamasub/modeller --collect-all imageio_ffmpeg --collect-all janome --collect-submodules keyring.backends --copy-metadata keyring main.py || (pause & exit /b 1)
 echo.
-echo Hazir: dist\AltyaziAsistani\AltyaziAsistani.exe
+echo Hazir: dist\YamaSub\YamaSub.exe
 pause

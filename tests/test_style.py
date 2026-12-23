@@ -5,9 +5,9 @@ import numpy as np
 import pysubs2
 import pytest
 
-from altyazi import config, style, subs, video
-from altyazi.style import Look
-from altyazi.subs import Cue, Document
+from yamasub import config, style, subs, video
+from yamasub.style import Look
+from yamasub.subs import Cue, Document
 
 TEXT = "Bugün rüzgâr arkadan esiyor.\nTam gökkuşağında gitme havası."
 
@@ -94,7 +94,7 @@ def test_preview_matches_the_saved_file(tmp_path, height):
     """Önizleme (Qt) ile oynatıcıların kullandığı libass aynı yere, aynı boyutta yazmalı. Font dosyanın içinden gelir."""
     from PySide6 import QtWidgets
 
-    from altyazi.gui import caption
+    from yamasub.gui import caption
     QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     width = height * 16 // 9
     subs.save(Document([Cue(0, 5000, "x", TEXT)]), tmp_path / "a.ass", look=Look())
