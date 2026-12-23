@@ -1,252 +1,194 @@
-# Altyazı Asistanı
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.png">
+    <img src="docs/logo.png" width="400" alt="YamaSub">
+  </picture>
+</h1>
 
-Anime bölümünü Japonca konuşmadan Türkçe altyazıya çeviren masaüstü programı. Farkı terimlerde:
-"nakama" mı "yoldaş" mı gibi tartışmalı karşılıkları LLM'e bırakmaz. Türk izleyicilerin forumlarda ve X'te
-ne yazdığını, eski Türkçe çevirilerin ne kullandığını sayarak seçer.
+<p align="center">Turkish subtitles for anime, with the terms its viewers actually use.</p>
 
-![Ana ekran](belgeler/ana-ekran.png)
+<p align="center">
+  <a href="https://github.com/ilkerlio/YamaSub/actions/workflows/test.yml"><img src="https://github.com/ilkerlio/YamaSub/actions/workflows/test.yml/badge.svg" alt="tests"></a>
+  <a href="https://github.com/ilkerlio/YamaSub/releases"><img src="https://img.shields.io/github/v/release/ilkerlio/YamaSub" alt="release"></a>
+  <img src="https://img.shields.io/badge/python-3.12%20%7C%203.13-3776ab" alt="Python 3.12 | 3.13">
+  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-555" alt="macOS | Windows | Linux">
+</p>
 
-![Opening yazısı ve iki kişilik satır](belgeler/satirlar.png)
+<p align="center"><b>English</b> · <a href="README.tr.md">Türkçe</a></p>
 
-## Özellikler
+YamaSub is a desktop app that turns a Japanese anime episode into Turkish subtitles. It listens to the audio, tells
+speakers apart, translates with an LLM and can burn the result into a 1080p video.
 
-- **Ses tanıma:** Whisper ile zamanlı Japonca altyazı. Müziği kısıp dinler, yazısı çıkmayan konuşmaya ikinci kez bakar.
-  Çok dilli videoda doğru ses parçasını seçer.
-- **İki kişi konuşurken:** Kişileri sesinden ayırır. Araları kısaysa aynı altyazıda "-" ile alt alta, uzunsa ayrı
-  altyazıda yazar.
-- **Opening ve ending:** Üstte Latin harfli sözü, altta Türkçesi. İngilizce sözler çevrilmeden kalır.
-- **Terim araştırma:** DonanımHaber, Kayıp Rıhtım, Techolay, AniList ve isteğe bağlı X verisi.
-- **Eski çeviriler:** AniSub'daki insan çevirisi Türkçe altyazılarda ve kendi dosyalarında terimlerin kullanımını sayar.
-- **Çeviri:** Sözlüğe bağlı LLM çevirisi, ardından hatalı satırlar için otomatik düzeltme turu.
-- **Saygı ekleri:** ナミさん altyazıda "Nami-san" olarak kalır. Kod her satırı denetler, eksik eki tamamlatır.
-- **Ücretsiz katmana uygun:** Bir bölüm 5-6 LLM isteği harcar. Model yoğunsa (503) hemen sıradakine geçer, düzelince
-  geri döner.
-- **Görünüm:** Font ve boyut .ass dosyasına yazılır, font dosyanın içine gömülür. Önizleme aynısını gösterir.
-- **Video çıktısı:** Altyazıyı görüntüye gömer ya da ayrı parça olarak ekler, istenirse AI ile 1080p'ye büyütür.
-- **Kontrol:** Eksik terim veya saygı eki, okuma hızı, uzun satır, çevrilmemiş metin ve "ses var ama yazı çıkmadı"
-  uyarıları.
-- **Oynatıcı:** Altyazıyı videonun üstünde gösterir, çalan satırı takip eder.
-- **Seri hafızası:** Bir bölümde verilen terim kararı sonraki bölümlerde korunur.
-- **Toplu işlem, proje kaydı, geri alma, otomatik kurtarma** ve değerlendirme raporu.
+Turkish fans argue over terms: should 仲間 stay *nakama* or become *yoldaş*? The app does not leave that choice to the
+LLM. It counts what Turkish viewers write on forums and what earlier human translators used, picks the winner, and
+checks that every line sticks to it.
 
-## Nasıl çalışır?
+The name comes from *yamabiko*, the mountain spirit of Japanese folklore that answers your voice with an echo.
 
+![Demo: open an episode, research terms, translate, preview](docs/demo.gif)
+
+*The real interface (in Turkish) with a made-up scene and canned LLM replies. Processing time is cut.*
+
+**Built with** Python, PySide6 (Qt), faster-whisper, ONNX Runtime, FFmpeg and any OpenAI-compatible LLM API.
+
+## Highlights
+
+- **Speech recognition built for loud music.** Background music is lowered before Whisper listens, and speech that
+  produced no text is heard a second time.
+- **Speakers stay apart.** Close exchanges share a subtitle with dashes, distant ones get their own.
+- **Openings and endings.** Romanized lyrics at the top, Turkish at the bottom, English lines left alone. A song you
+  corrected once is reused in the next episode.
+- **Terminology from evidence.** Usage counts are aware of Turkish suffixes (*nakamalarını* counts for *nakama*) and are
+  shown next to every decision, so the user can overrule them.
+- **Translation with checks.** Missing terms, dropped honorifics, reading speed and overlong lines are detected in code
+  and sent back for one repair pass.
+- **Works on free API tiers.** A 350-line episode takes 5 to 6 requests. When a model is overloaded or out of quota,
+  the next one takes over, and interrupted work resumes where it stopped.
+- **Video export.** Burned-in or embedded subtitles, with optional AI upscaling that runs locally.
+
+![An opening line and a two-speaker line](docs/satirlar.png)
+
+## How it works
+
+```mermaid
+flowchart TD
+    EP["Episode"] --> ASR["Speech recognition<br/>Spleeter, pyannote, CAM++, Whisper"]
+    EP --> SONG["Opening and ending<br/>fingerprint, chapters, AniSkip"]
+    ASR --> LINES["Subtitle lines"]
+    SONG --> LINES
+    LINES --> CAND["LLM proposes<br/>term variants"]
+    WEB["Forums, X and<br/>earlier translations"] --> COUNT["Count real usage"]
+    CAND --> COUNT
+    COUNT -->|series glossary| TR["LLM translation"]
+    LINES --> TR
+    TR --> CHECK["Checks and repair pass"]
+    CHECK --> OUT[".ass, .srt or video<br/>Real-ESRGAN, ArtCNN"]
 ```
-Video ──> ses parçası ──> opening / ending yeri ──────────────┐
-   │          └──> müziği kıs ──> konuşma yerleri ──> Whisper ─┤
-   │                                 kişileri ayır ──> satırlar ┤
-   └────> gömülü altyazı (istenirse) ─────────────────────────┤
-                                                              ▼
-AniList (adlar, forum) ─────────────────────────> LLM: terim adayları
-Türkçe forumlar ──┐                                           │
-X API (lang:tr) ──┼──> her karşılığı ek duyarlı say ──> çok kullanılanı seç
-Eski çeviriler ───┘                                           │
-                                                              ▼
-                        LLM çeviri ──> kalite kontrolü ──> düzeltme turu ──> .ass / .srt
-                                                                                │
-                              video + AI büyütme (istenirse) + altyazı ──> .mp4 / .mkv
-```
 
-LLM yalnızca aday karşılıkları önerir. Seçim iki kanıta göre yapılır: izleyicilerin yazıları (tekrarlar ve alıntılar
-çıkarılmış) ve eski çeviriler (her çevirmenin bir oyu var, çok bölüm çeviren tek ekip sonucu belirlemez). İkisi
-çelişirse terim "tartışmalı", kanıt azsa "zayıf" işaretlenir ve son söz kullanıcının olur.
+The LLM only proposes candidates. Forum posts are de-duplicated and stripped of quotes before counting, and each earlier
+translator gets one vote no matter how many episodes they subtitled. If the two sources disagree, the term is marked
+as disputed and the user decides.
 
-## Kurulum
+## Results
 
-Python 3.12 veya 3.13 gerekir ([python.org](https://www.python.org/downloads/)). Daha yeni sürümlerde
-bazı paketler henüz yok.
+**Speech recognition.** 108 short lines with known timing, voiced by 12 synthetic speakers (VOICEVOX) and mixed with
+music. This dialogue was not used for tuning.
 
-| | Çalıştır | Tek başına uygulama üret |
+| Audio | Lines with no subtitle, v1.3 → v1.4 | Subtitles merging two people, v1.3 → v1.4 |
 |---|---|---|
-| macOS | Terminal'e `bash ` yaz, `calistir.command` dosyasını sürükle | aynı şekilde `app_olustur.command` |
+| No music | 2 → 1 | 30 of 44 → 0 of 103 |
+| Music 5 dB below speech | 7 → 1 | 30 of 43 → 0 of 101 |
+| Music 3 dB above speech | 46 → 4 | 17 of 33 → 2 of 98 |
+
+Five real single-speaker recordings (58 seconds in total) showed no gain: both versions made 4.5% character errors
+without music, and with loud music v1.4 made 7.1% against 6.1% before.
+
+**Overload handling.** 300 simulated runs per row, each translating a 350-line episode while the simulated server
+answers 503 (busy) part of the time:
+
+| Time the main models are busy | Finished, v1.2 | Finished, v1.3 |
+|---|---|---|
+| 60% | 99% | 100% |
+| 85% | 91% | 100% |
+| 95% | 85% | 100% |
+
+The remaining measurements (model comparison, honorific detection, upscaling) are in the
+[Turkish README](README.tr.md#ölçümler). No full anime episode has been scored against a human transcript yet.
+
+## Engineering notes
+
+- **Most missing lines never reached Whisper.** Mixing dialogue with known timing into loud music showed that the voice
+  activity detector in front of Whisper had thrown away 42 of the 46 lost lines. Lowering the music by 12 dB, replacing
+  the detector and listening again to speech without text left 4 lines unwritten.
+- **Structure instead of prompting.** The LLM cannot merge two speakers, because each of them is sent under a separate
+  id and the code rebuilds the subtitle.
+- **Three answers, not two.** Voice similarity between neighbouring lines is normalized against the whole episode and
+  gives *same*, *different* or *unsure*. Unsure lines are separated without a dash, since a wrong dash is wrong
+  information.
+- **Finding the same opening again.** Episodes are reduced to 32-bit audio fingerprints and compared at every offset
+  with an FFT, which survives re-encoding.
+- **One refused line does not sink a batch.** An empty reply is split until the refused line is isolated, then that
+  line alone goes to another model.
+- **The preview is the output.** Tests draw the same subtitle with the app and with libass, and the text must land in
+  the same place to within 7 pixels at 1080p.
+
+## Getting started
+
+Python 3.12 or 3.13 is required.
+
+| | Run | Build a standalone app |
+|---|---|---|
+| macOS | `bash calistir.command` | `bash app_olustur.command` |
 | Windows | `calistir.bat` | `exe_olustur.bat` |
 | Linux | `pip install -r requirements.txt && python main.py` | |
 
-**Araçlar > Ayarlar**'dan bir LLM API key'i gir (Gemini, OpenAI uyumlu servisler veya yerelde Ollama).
-Anahtarlar Anahtar Zinciri'nde ya da Windows Kimlik Bilgisi Yöneticisi'nde saklanır.
+Add an LLM API key under **Araçlar > Ayarlar** (Gemini, any OpenAI-compatible service, or Ollama on your own machine).
+Keys are kept in the system keychain. The Whisper model is downloaded on first use.
 
-### Ücretsiz Gemini ile
+To try it without a video of your own, open `ornek/ornek.srt` and add `ornek/ornek_forum.txt` with
+**Terimler > Forum dosyası ekle**.
 
-Ücretsiz katmanda günlük istek sayısı modele göre değişir. Aralık 2026'da geliştiricilerin bildirdiği sınırlar:
-Flash modelleri günde 20, Flash-Lite modelleri 500, Gemma 4 modelleri 14.400 istek. Kendi sınırlarını AI Studio'da
-görebilirsin ([Google'ın açıklaması](https://ai.google.dev/gemini-api/docs/rate-limits)).
-
-350 satırlık bir bölüm 5-6 istek harcar. Bir modelin hakkı bitince program beklemeden sıradaki yedeğe geçer,
-hepsi biterse hakların ne zaman yenileneceğini söyler.
-
-**503 hatası** Google'ın o modelde yer kalmadığını söyler, sorun sende değildir. Program yoğun modeli kısa süre
-dinlendirip hemen sıradakini dener. Bütün modeller yoğunsa 15 dakikaya kadar bekler. Google'a tamamen bağlı kalmamak
-için Ayarlar'dan ikinci bir servis ekleyebilirsin, örneğin OpenRouter'daki ücretsiz modeller.
-
-Yarıda kalan iş kaybolmaz. Ana pencerede projeyi kaydedip sonra **Çevir** ile sürdürebilirsin. Toplu işlem ve
-komut satırı ise ses tanıma sonucunu ve gelen satırları videonun yanındaki `ad.yarim.altyazi` dosyasında saklar,
-yeniden başlatınca oradan devam eder. Bölümü sıfırdan işlemek için bu dosyayı sil.
-
-### Eski Türkçe çeviriler
-
-[AniSub](https://anisub.co) uygulamalara resmî bir API sunuyor. Ücretsiz hesap açıp
-[Ayarlar > API Tokenları](https://anisub.co/ayarlar/api) sayfasından token al, **Araçlar > Ayarlar > Topluluk verisi**
-sekmesine yapıştır. Program serinin en fazla 6 altyazısını indirir, yapay zekâ çevirilerini atlar, satırları
-bilgisayarda saklar ve aynı seri için bir ay yeniden sormaz.
-
-Elindeki dosyaları **Terimler > Eski Türkçe çeviri ekle** ile ver (.srt, .ass, .zip, .rar).
-
-## Kullanım
-
-1. Anime adını yaz, videoyu aç.
-2. **Hepsini yap**'a bas ya da terimleri kontrol etmek için önce **Terimleri araştır**.
-3. **Kontrol** sekmesindeki satırlara bak, düzelt.
-4. **Altyazıyı kaydet** veya **Dosya > Video oluştur**.
-
-Kontrol sekmesindeki "ses var ama yazı çıkmadı" satırına tıklayınca orası çalar, çift tıklayınca oraya boş satır eklenir.
-
-### Opening ve ending
-
-Program şarkının yerini sırayla şuralardan bulur:
-
-1. Önceki bölümlerle birebir aynı olan ses. Düzelttiğin sözler de sonraki bölüme hazır gelir.
-2. Videodaki bölüm işaretleri (MKV chapter).
-3. İzleyicilerin zamanları işaretlediği [AniSkip](https://api.aniskip.com/api-docs). Bunun için anime adını videoyu açmadan
-   önce yaz, dosya adında da bölüm sayısı olsun.
-
-Bulamazsa şarkının ilk satırını seçip **Satır > Opening veya ending olarak işaretle**'ye bas. Sözler ses tanımadan
-gelir ve şarkıda yanlış duyma sık olur. Doğru sözler elindeyse aynı pencereye yapıştır (Japonca ya da Latin harfli),
-program zamanları kendisi eşler. Sözler internetten indirilmez.
-
-Font, boyut ve renk **Ayarlar > Şarkılar** sekmesinde. Başka bir font istersen bilgisayarına kurup listeden seç, o da
-altyazı dosyasının içine gömülür.
-
-### Video oluşturma ve 1080p
-
-| Model | Ne yapar | Ne zaman |
-|---|---|---|
-| Real-ESRGAN animevideov3 | Sıkıştırma bozukluklarını siler, çizgileri keskinleştirir. Yavaştır | 480p ve eski videolar |
-| ArtCNN C4F32 | Çizimi değiştirmeden büyütür. Çok daha hızlıdır | Temiz 720p videolar |
-
-Büyütme bilgisayarda yapılır, video hiçbir yere gönderilmez. Mac'te CoreML ile ekran kartını veya Neural Engine'i
-kullanır. Uzun işe başlamadan **10 saniyelik deneme**'ye bas: kaliteyi görürsün, bölümün toplam süresini hesaplar.
-
-Denemek için `ornek/ornek.srt` dosyasını aç, **Terimler > Forum dosyası ekle** ile `ornek_forum.txt`'yi ekle.
-
-Komut satırı:
+There is also a command line:
 
 ```
 python main.py forum "One Piece"
-python main.py cevir bolum1.mkv bolum2.mkv --anime "One Piece"
-python main.py video bolum1.mkv bolum2.mkv --1080p
+python main.py cevir episode1.mkv episode2.mkv --anime "One Piece"
+python main.py video episode1.mkv --1080p
 ```
 
-## Ölçümler
+## Tests
 
-Ses tanıma, beş gerçek Japonca kayıttan oluşan 58 saniyelik testte (karakter hata oranı, düşük olan iyi):
+```
+pip install -r requirements.txt -r requirements-dev.txt
+ruff check .
+pytest
+```
 
-| Model | CER | Ad ipucuyla CER | Süre (2 çekirdekli sunucu) |
-|---|---|---|---|
-| base | %21,2 | %31,8 | 6 sn |
-| small | %13,1 | %8,1 | 13 sn |
-| **large-v3-turbo** (sıkıştırılmış kopya) | **%4,5** | %10,1 | 34 sn |
+More than 300 tests run on Linux, macOS and Windows without network access or API keys. They drive the real window
+against a local mock LLM server, render subtitles with ffmpeg and check audio and video sync.
 
-Karakter adlarını Whisper'a ipucu vermek yalnızca `small` modelde işe yaradı. `large-v3-turbo` sessizliğe
-uydurma ad ekledi, `base` satır atladı. Bu yüzden özellik varsayılan olarak kapalı.
+## Project layout
 
-Örnek küçük ve kayıtlar haber/okuma tarzında: anime sesinde (müzik, bağırma) hata daha yüksek olur.
-
-1.4.0'da ses tanıma yeniden kuruldu. Aşağıdaki test, 12 ayrı sesle (VOICEVOX) seslendirilmiş 108 kısa replikten oluşuyor,
-aralar 0,03 ile 3 saniye arasında. Ayar yaparken bu diyalog kullanılmadı:
-
-| Ses | Hiç yazılmayan replik, 1.3.0 → 1.4.0 | İki kişiyi birleştiren altyazı, 1.3.0 → 1.4.0 |
-|---|---|---|
-| Müziksiz | 2 → 1 | 44 satırın 30'u → 103 satırın 0'ı |
-| Müzik konuşmadan 5 dB kısık | 7 → 1 | 43 satırın 30'u → 101 satırın 0'ı |
-| Müzik konuşmadan 3 dB yüksek | 46 → 4 | 33 satırın 17'si → 98 satırın 2'si |
-
-"-" ile ayrılan 62 satırın 1'inde aslında tek kişi konuşuyordu. Sesler yapay ve replikler rastgele sıralı olduğu için
-gerçek bölümde sonuç farklı çıkabilir. Tek kişinin okuduğu beş gerçek kayıtta ise iyileşme yok: müziksiz ikisi de %4,5,
-yüksek müzikte 1.3.0 %6,1, 1.4.0 %7,1 hata yaptı. Süre müziksiz bölümde yaklaşık %10 uzadı. Yüksek müzikte iki katını
-geçti, çünkü eski sürüm o konuşmaların yarısını hiç dinlemiyordu.
-
-Saygı eki tespiti, [BSD](https://github.com/tsuruoka-lab/BSD) derlemindeki 24 bin iş diyaloğu cümlesinde:
-rastgele seçilen 100 tespitin 100'ü gerçekten kişi adıydı, İngilizcesinde Mr, Ms veya -san geçen 612 cümlenin
-588'inde ek bulundu. たくさん "çok", ちゃんと "düzgünce" ve 行くんだ "gidiyorum" gibi benzer sözler elenir.
-
-Yoğun sunucuya dayanıklılık, 350 satırlık bölümle 300'er benzetimde (gerçek Gemini değil, taklit sunucu):
-
-| Flash modellerinin yoğun olduğu süre | 1.2.0 biten iş | 1.3.0 biten iş | 1.3.0 ortanca süre |
-|---|---|---|---|
-| %60 | %99 | %100 | 81 sn |
-| %85 | %91 | %100 | 172 sn |
-| %95 | %85 | %100 | 179 sn |
-
-Büyütme, 480p'ye küçültülüp sıkıştırılmış tek bir anime karesinde aslıyla karşılaştırıldı (PSNR, yüksek olan aslına
-yakın): Lanczos 31,3 dB, ArtCNN 32,3 dB, Real-ESRGAN 28,7 dB. Real-ESRGAN çizgileri yeniden çizdiği için aslından
-uzaklaşır ama göze daha temiz görünür.
-
-Çeviri için **Araçlar > Değerlendirme raporu** aynı bölümü sözlüksüz ve sözlüklü çevirir; terim
-tutarlılığını ve insan çevirisi verilirse chrF2 puanını raporlar.
-
-## Veri ve gizlilik
-
-- Forum okuyucusu `robots.txt` kurallarına uyar, kendini açık bir User-Agent ile tanıtır, istekler arasında
-  2 saniye bekler. Site reddederse engeli aşmaya çalışmaz.
-- Site başına en fazla 4 konu, konu başına 5 sayfa okunur.
-- Kullanıcı adları kaydedilmez. Yazılar diske yazılmaz, yalnızca sayılar ve terim kararları saklanır.
-- Altyazı metni ve forumlardan kısa örnekler, ayarlanan LLM servisine gönderilir. Ses bilgisayarda işlenir.
-- X araması ücretlidir, program her aramadan önce üst sınırı gösterip sorar.
-- AniSub'a yalnızca uygulamalar için ayırdığı adresten, senin token'ınla bağlanır. Eski çevirilerin satırları
-  çıktıya kopyalanmaz, yalnızca sayılır. LLM'e satırlar değil, sık geçen adların listesi gider.
-- AniSkip'e yalnızca serinin MyAnimeList numarası ve bölüm sayısı gider.
-- Bölümler arası şarkı hafızası için sesin kendisi değil, geri çevrilemeyen kısa bir izi ve senin düzelttiğin sözler
-  bilgisayarda saklanır (son 24 bölüm).
-- Yalnızca izleme hakkın olan içerikte kullan, telifli altyazıları depoya yükleme.
-
-## Bilinen sınırlar
-
-- Şarkı, bağırma ve üst üste konuşmada ses tanıma hata yapar.
-- Kişi ayrımı sese bakar: aynı karakter bir fısıldayıp bir bağırırsa iki kişi sanılabilir. Konuşanın adını yazmaz.
-- Kanjinin birden çok okunuşu varsa şarkının Latin harfli yazımı yanlış olabilir, satırda düzeltebilirsin.
-- Üstünde konuşma olan opening'ler otomatik işaretlenmez.
-- Mac'te ses tanıma işlemciyle çalışır.
-- Büyütmenin hızı henüz gerçek bir Mac'te ölçülmedi.
-- Eski çevirilerde Japonca aslı bulunmadığı için "arkadaş" gibi günlük sözlerin sayısı şişer, bunlar yarım sayılır.
-- Taramalı (interlaced) DVD görüntüsü düzeltilmez.
-- Az bilinen animelerde forum kanıtı çıkmayabilir.
-- Hazır İngilizce altyazıda saygı ekleri çoğu zaman yoktur, oradan çevrilirse geri getirilemez.
-- "Abi", "arkadaş" gibi günlük sözler terimden bağımsız da yazılır, bunlar "tartışmalı" işaretlenir.
-- Türkçe ek eşlemesi kural tabanlıdır, nadir ekleri kaçırabilir.
-
-## Kod düzeni
-
-| Dosya | Görev |
+| Path | Role |
 |---|---|
-| `pipeline.py` | Adımları sırayla çalıştırır |
-| `asr.py`, `media.py` | Ses tanıma, ses parçası, bölüm işaretleri ve gömülü altyazı |
-| `vocals.py`, `voices.py` | Müziği konuşmadan ayırma, konuşma yerleri, kişi ayrımı |
-| `lines.py` | Kelimelerden satır: cümle, nefes ve konuşan kişi sınırları |
-| `songs.py`, `romaji.py` | Opening ve ending'in yeri, ses izi, söz eşleme, Latin harfli yazım |
-| `models.py` | Ses modelini ilerleme göstererek, kaldığı yerden devam ederek indirir |
-| `forums.py`, `sources.py` | Forumlar, X, AniList, dosyadan içe aktarma |
-| `oldsubs.py` | Eski Türkçe çeviriler: AniSub, arşiv açma, sık geçen adlar |
-| `terms.py` | Türkçe ek eşleme, sayma ve karar |
-| `honorifics.py` | Japonca saygı eklerini bulma ve çeviride arama |
-| `translate.py`, `llm.py`, `quality.py` | Çeviri, düzeltme turu, kalite kuralları |
-| `glossary.py`, `project.py`, `subs.py` | Seri sözlüğü, proje dosyası, altyazı dosyaları |
-| `style.py` | Altyazının font ve boyutu, fontu .ass içine gömme |
-| `video.py`, `upscale.py` | Altyazılı video, AI ile büyütme |
-| `evaluate.py` | CER, chrF2 ve rapor |
-| `gui/`, `cli.py` | Masaüstü arayüzü ve komut satırı |
+| `yamasub/pipeline.py` | Runs the steps in order |
+| `yamasub/asr.py`, `vocals.py`, `voices.py`, `lines.py` | Speech recognition, music separation, speakers, line building |
+| `yamasub/songs.py`, `romaji.py` | Openings and endings, fingerprints, lyric alignment, romanization |
+| `yamasub/forums.py`, `sources.py`, `oldsubs.py`, `terms.py` | Evidence gathering, counting, term decisions |
+| `yamasub/translate.py`, `llm.py`, `quality.py`, `honorifics.py` | Translation, model fallback, checks |
+| `yamasub/style.py`, `video.py`, `upscale.py` | Subtitle look, video export, AI upscaling |
+| `yamasub/evaluate.py` | CER, chrF2 and the evaluation report |
+| `yamasub/gui/`, `cli.py` | PySide6 interface and command line |
 
-Testler: `pip install -r requirements-dev.txt && pytest`
+Interface and code comments are in Turkish.
 
-## Programla gelen parçalar
+## Data and responsible use
 
-| Parça | Ne için | Lisans |
+- The forum reader follows `robots.txt`, identifies itself, waits 2 seconds between requests and stops when a site
+  refuses. It reads at most 4 threads per site, stores no user names and keeps counts instead of posts.
+- Audio and video never leave the computer. Subtitle text and short forum excerpts go to the LLM service you configure.
+  AniList, AniSkip and AniSub only learn which series and episode you are working on.
+- Lyrics are not downloaded. They come from speech recognition or from what you paste.
+- Use it only with content you have the right to watch, and do not commit copyrighted subtitles.
+
+## Limitations
+
+- Lyrics, shouting and overlapping speech are still misheard often.
+- Speakers are told apart by voice only. A character who whispers and then shouts may be taken for two people.
+- Little-known series may have no forum evidence, in which case terms are marked as weak.
+- The X and AniSub integrations are only tested against mock servers.
+- On macOS speech recognition runs on the CPU.
+
+## Third-party components
+
+| Component | Used for | License |
 |---|---|---|
-| [DINish](https://github.com/playbeing/dinish) | Konuşma fontu | SIL OFL 1.1 |
-| Altyazi Masal | Şarkı fontu. Vernon Adams'ın [Smythe](https://fonts.google.com/specimen/Smythe) fontunun genişletilip kalınlaştırılmış hâli | SIL OFL 1.1 |
-| [Spleeter](https://github.com/deezer/spleeter) | Müziği konuşmadan ayırma | MIT |
-| [pyannote segmentation 3.0](https://huggingface.co/pyannote/segmentation-3.0) | Konuşma yerleri ve kişi değişimi | MIT |
-| [3D-Speaker CAM++](https://github.com/modelscope/3D-Speaker) | İki repliği aynı kişi mi söylüyor? | Apache 2.0 |
-| [Real-ESRGAN animevideov3](https://github.com/xinntao/Real-ESRGAN) | Büyütme | BSD-3-Clause |
-| [ArtCNN](https://github.com/Artoriuz/ArtCNN) | Büyütme | MIT |
+| [DINish](https://github.com/playbeing/dinish) | Dialogue font | SIL OFL 1.1 |
+| Altyazi Masal, derived from [Smythe](https://fonts.google.com/specimen/Smythe) by Vernon Adams | Song font | SIL OFL 1.1 |
+| [Spleeter](https://github.com/deezer/spleeter) | Music separation | MIT |
+| [pyannote segmentation 3.0](https://huggingface.co/pyannote/segmentation-3.0) | Speech and speaker change detection | MIT |
+| [3D-Speaker CAM++](https://github.com/modelscope/3D-Speaker) | Voice comparison | Apache 2.0 |
+| [Real-ESRGAN animevideov3](https://github.com/xinntao/Real-ESRGAN) | Upscaling | BSD-3-Clause |
+| [ArtCNN](https://github.com/Artoriuz/ArtCNN) | Upscaling | MIT |
 
-Lisans metinleri `altyazi/fontlar` ve `altyazi/modeller` klasörlerinde.
+License texts are in `yamasub/fontlar` and `yamasub/modeller`.

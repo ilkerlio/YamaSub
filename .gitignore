@@ -4,6 +4,7 @@ build/
 dist/
 *.spec
 .pytest_cache/
+.ruff_cache/
 .DS_Store
 # telifli içerik yüklenmesin
 *.mkv
