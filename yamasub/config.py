@@ -66,6 +66,10 @@ class Settings:
     video_model: str = ""  # boşsa videonun çözünürlüğüne göre
     video_quality: str = "normal"
     extra_prompt: str = ""
+    dark_mode: bool = True
+    vision_model: str = ""
+    input_rate: float = 0.0
+    output_rate: float = 0.0
 
     def look(self) -> Look:
         song = SongLook(self.song_font, self.song_size, self.song_color, self.song_edge, self.song_outline,

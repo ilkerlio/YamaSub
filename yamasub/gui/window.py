@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
@@ -51,6 +52,7 @@ from .. import (
     romaji,
     songs,
     sources,
+    studio,
     subs,
 )
 from .. import media as media_file
@@ -58,7 +60,9 @@ from ..llm import LLM
 from ..subs import Cue
 from ..terms import MANUAL, MIXED, STRONG, WEAK, Term, consistency
 from ..translate import repair, translate
-from . import export
+from . import export, theme
+from .desk import Desk
+from .desk import button as action_button
 from .dialogs import BatchDialog, ReplaceDialog, SettingsDialog, SongDialog
 from .player import Player
 from .worker import Worker
@@ -88,7 +92,7 @@ def _cell(text: str, editable: bool = False) -> QTableWidgetItem:
     return item
 
 
-class MainWindow(QMainWindow):
+class MainWindow(Desk, QMainWindow):
     def __init__(self):
         super().__init__()
         self.resize(1320, 800)
@@ -104,9 +108,11 @@ class MainWindow(QMainWindow):
         self.terms: list[Term] = []
         self.imported: list[sources.Post] = []
         self.worker: Worker | None = None
-        self.undo_stack: list[list[Cue]] = []
+        self.undo_stack: list[tuple] = []
         self.filling = False
+        self.legacy = False
         self.dirty = False
+        theme.apply(self.settings.dark_mode)
         self._build()
         self.player.look = self.settings.look()
         self._menus()
@@ -124,11 +130,12 @@ class MainWindow(QMainWindow):
 
     def _build(self):
         self.title = QLineEdit(placeholderText="Anime adı (romaji veya İngilizce)")
-        self.title.setMinimumWidth(220)
+        self.title.setMinimumWidth(136)
         self.b_open = QPushButton("Aç")
         self.b_terms = QPushButton("Terimleri araştır")
         self.b_translate = QPushButton("Çevir")
         self.b_all = QPushButton("Hepsini yap")
+        self.b_all.setObjectName("main")
         self.b_all.setToolTip("Terimleri araştırır, sonra çevirir")
         font = self.b_all.font()
         font.setBold(True)
@@ -140,18 +147,27 @@ class MainWindow(QMainWindow):
                              (self.b_export, self.export), (self.b_video, self.make_video)):
             button.clicked.connect(lambda _=False, s=slot: s())
         top = QHBoxLayout()
+        top.addWidget(QLabel("YamaSub", objectName="brand"))
+        top.addSpacing(6)
         top.addWidget(self.b_open)
         top.addWidget(self.title, 1)
         for b in (self.b_all, self.b_terms, self.b_translate, self.b_export, self.b_video):
             top.addWidget(b)
 
+        self.gear = action_button("Ayarlar", self.open_settings)
+        top.addWidget(self.gear)
         self.search = QLineEdit(placeholderText="Satırlarda ara", clearButtonEnabled=True)
         self.search.textChanged.connect(self._filter)
-        self.cue_table = _table(["Süre", "Özgün", "Türkçe"])
+        self.cue_table = _table(["Süre", "Özgün", "Türkçe", "Puan"])
+        self.cue_table.setShowGrid(False)
+        self.cue_table.horizontalHeaderItem(3).setToolTip("Kurallara dayalı kontrol puanı. Anlam doğruluğu olasılığı değildir.")
+        self.cue_table.verticalHeader().setMinimumSectionSize(33)
         h = self.cue_table.horizontalHeader()
         h.setSectionResizeMode(0, QHeaderView.ResizeToContents)
         h.setSectionResizeMode(1, QHeaderView.Stretch)
         h.setSectionResizeMode(2, QHeaderView.Stretch)
+        h.setSectionResizeMode(3, QHeaderView.Fixed)
+        self.cue_table.setColumnWidth(3, 57)
         self.cue_table.itemChanged.connect(self._cue_edited)
         self.cue_table.itemSelectionChanged.connect(self._row_selected)
         self.cue_table.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -160,10 +176,14 @@ class MainWindow(QMainWindow):
         left = QWidget()
         ll = QVBoxLayout(left)
         ll.setContentsMargins(0, 0, 0, 0)
-        ll.addWidget(self.search)
+        filters = QHBoxLayout()
+        filters.addWidget(self.search, 1)
+        ll.addLayout(filters)
         ll.addWidget(self.cue_table, 1)
 
         self.term_table = _table(["Terim", "Seçilen karşılık", "Kanıt"])
+        self.term_table.setShowGrid(False)
+        self.term_table.verticalHeader().setDefaultSectionSize(35)
         h = self.term_table.horizontalHeader()
         h.setSectionResizeMode(0, QHeaderView.Stretch)
         h.setSectionResizeMode(1, QHeaderView.Stretch)
@@ -185,6 +205,7 @@ class MainWindow(QMainWindow):
         tl.addWidget(self.detail, 2)
 
         self.issues = QListWidget()
+        self.issues.setToolTip("Uyarıya tıkla veya çift tıklayarak repliği döngüde oynat.")
         self.issues.itemClicked.connect(self._issue_clicked)
         self.issues.itemDoubleClicked.connect(self._issue_opened)
         self.fixable: list[int] = []  # LLM'in düzeltebileceği satırlar
@@ -199,6 +220,10 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.tabs.addTab(terms, "Terimler")
         self.tabs.addTab(control, "Kontrol")
+        self.setup_desk(ll)
+        filters.addWidget(self.review_only)
+        filters.addWidget(self.next_review)
+        tl.insertWidget(0, self.source_count)
         right = QSplitter(Qt.Vertical)
         right.addWidget(self.player)
         right.addWidget(self.tabs)
@@ -212,13 +237,23 @@ class MainWindow(QMainWindow):
         self.b_cancel = QPushButton("Durdur", visible=False)
         self.b_cancel.clicked.connect(self.cancel)
         self.message = QLabel("Bir video veya altyazı aç ya da dosyayı pencereye sürükle.")
-        self.score = QLabel()
+        self.score = QLabel(objectName="metric")
+        self.score.setToolTip("Tutarlılık, çeviride seçili karşılığın kullanımını ölçer. Kaynak desteği Terimler sekmesinde.")
+        self.session_btn = action_button("Oturum", self.session_info)
+        self.session_btn.setToolTip("İstek, token, maliyet ve kaynak kullanımı")
+        self.message.setMinimumWidth(0)
+        self.message.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.message.setTextFormat(Qt.PlainText)
+
         self.statusBar().addWidget(self.message, 1)
         self.statusBar().addPermanentWidget(self.score)
         self.statusBar().addPermanentWidget(self.bar)
         self.statusBar().addPermanentWidget(self.b_cancel)
+        self.statusBar().addPermanentWidget(self.session_btn)
         root = QWidget()
         layout = QVBoxLayout(root)
+        layout.setContentsMargins(13,12,13,4)
+        layout.setSpacing(10)
         layout.addLayout(top)
         layout.addWidget(split, 1)
         self.setCentralWidget(root)
@@ -269,6 +304,10 @@ class MainWindow(QMainWindow):
         self.a_terms_out = self._action(m, "Sözlük dışa aktar (.csv)…", self.export_terms)
 
         m = bar.addMenu("Araçlar")
+        self._action(m, "İncelenecek sonraki satır", self.advance, "F8")
+        self._action(m, "Sahne inceleme", lambda: self.tabs.setCurrentIndex(self.inspector), "F6")
+        self.a_review = self._action(m,"Kontrol raporunu kaydet…",self.review_report)
+        self._action(m, "Oturum ve maliyet", self.session_info)
         self.a_compare = self._action(m, "Değerlendirme raporu…", self.run_compare)
         self.a_settings = self._action(m, "Ayarlar…", self.open_settings, QKeySequence.Preferences)
         m.addSeparator()
@@ -282,12 +321,17 @@ class MainWindow(QMainWindow):
         for w in (self.b_terms, self.b_translate, self.b_all, self.b_export, self.b_add, self.a_save, self.a_save_as,
                   self.a_export, self.a_shift, self.a_replace, self.a_terms_in, *self.row_actions):
             w.setEnabled(has and not busy)
+        self.a_review.setEnabled(has and not busy)
         self.a_undo.setEnabled(bool(self.undo_stack) and not busy)
         for w in (self.b_del, self.a_terms_out, self.a_compare):
             w.setEnabled(has and bool(self.terms) and not busy)
         for t in (self.cue_table, self.term_table):
             t.setEnabled(not busy)
         self._refresh_fix()
+        self.gear.setEnabled(not busy)
+        self.issues.setEnabled(not busy)
+        self.player.tracks.setEnabled(not busy)
+        self.desk_state()
         self.bar.setVisible(busy)
         self.b_cancel.setVisible(busy)
         name = self.project_path or self.path
@@ -309,6 +353,7 @@ class MainWindow(QMainWindow):
     # --- arka plan işleri ---
 
     def _start(self, job, on_done, on_partial=None):
+        self.stop_loop()
         self.worker = Worker(job, self)
         self.worker.progress.connect(self._progress)
         if on_partial:
@@ -324,7 +369,11 @@ class MainWindow(QMainWindow):
 
     def _tick(self):
         seconds = int(time.monotonic() - self.started)
-        self.message.setText(f"{self.step}  [{seconds // 60}:{seconds % 60:02d}]")
+        pct = self.bar.value()
+        left = round(seconds*(100-pct)/pct) if 4 < pct < 99 and seconds >= 4 else 0
+        eta = f"  •  Yaklaşık {left//60}:{left%60:02d} kaldı" if left else ""
+        self.message.setText(f"{self.step}  [{seconds // 60}:{seconds % 60:02d}]{eta}")
+        self.message.setToolTip(self.message.text())
 
     def _progress(self, value: int, text: str):
         if value >= 0:
@@ -335,7 +384,10 @@ class MainWindow(QMainWindow):
     def _finish(self, on_done, result):
         self.clock.stop()
         self.worker.wait()
+        self.worker.job = None
+        self.worker.deleteLater()
         self.worker = None
+        self.record_usage()
         on_done(result)
         self._refresh()
         self.cue_table.setFocus()
@@ -343,7 +395,10 @@ class MainWindow(QMainWindow):
     def _failed(self, text: str):
         self.clock.stop()
         self.worker.wait()
+        self.worker.job = None
+        self.worker.deleteLater()
         self.worker = None
+        self.record_usage()
         self._show_all()
         done = sum(bool(c.target) for c in self.doc.cues)
         kept = f" {done} satır çevrilmiş durumda, Çevir'e basınca kalanlar tamamlanır." \
@@ -444,6 +499,12 @@ class MainWindow(QMainWindow):
 
     def _opened(self, path: Path, doc: subs.Document):
         self.path, self.project_path, self.doc, self.terms = path, None, doc, []
+        self.legacy = False
+        self.reset_audio()
+        self.review_rows.clear()
+        self.review_only.blockSignals(True)
+        self.review_only.setChecked(False)
+        self.review_only.blockSignals(False)
         self.undo_stack.clear()
         self.cue_table.clearSelection()
         is_video = path.suffix.lower() in subs.MEDIA_EXTS
@@ -473,16 +534,19 @@ class MainWindow(QMainWindow):
         self.media, self.media_title = p.media, p.title
         self._opened(Path(p.path or "proje.srt"), p.doc)
         self.terms, self.project_path, self.dirty = p.terms, path, path is None
+        self.legacy = p.version < project.VERSION
         self._show_all()
         done = sum(bool(c.target) for c in self.doc.cues)
         old = " Ses eski sürümle dinlenmiş, yeni ses tanıma için videoyu yeniden aç." \
-            if p.version < project.VERSION and self.path.suffix.lower() in subs.MEDIA_EXTS else ""
+            if p.version < 2 and self.path.suffix.lower() in subs.MEDIA_EXTS else ""
         self.message.setText(f"Proje açıldı: {len(self.doc.cues)} satır, {done} çevrilmiş, {len(self.terms)} terim.{old}")
 
     def save_project(self, ask: bool = False):
         path = self.project_path
-        if ask or not path:
+        if ask or not path or self.legacy:
             start = str(self.path.with_suffix(project.EXT)) if self.path else "proje" + project.EXT
+            if self.legacy:
+                start = str((path or Path(start)).with_suffix(".v16" + project.EXT))
             name, _ = QFileDialog.getSaveFileName(self, "Projeyi kaydet", start, f"Proje (*{project.EXT})")
             if not name:
                 return
@@ -492,7 +556,7 @@ class MainWindow(QMainWindow):
         except OSError as exc:
             QMessageBox.warning(self, "Kaydedilemedi", str(exc))
             return
-        self.project_path, self.dirty = path, False
+        self.project_path, self.dirty, self.legacy = path, False, False
         pipeline.remember_songs(self.path, self.doc.cues)
         self._clear_autosave()
         self._refresh()
@@ -600,6 +664,7 @@ class MainWindow(QMainWindow):
         token = config.get_secret("x_token")
         title, media, terms = self._current_title(), self.media, list(self.terms)
         imported, s, store = list(self.imported), copy.copy(self.settings), self.glossary
+        s.extra_prompt = studio.style_notes(s.extra_prompt, self.doc.profiles)
         library, anisub = self.library, config.get_secret("anisub_token")
 
         def job(progress, cancelled, partial):
@@ -629,6 +694,7 @@ class MainWindow(QMainWindow):
                 if llm.warning:
                     QMessageBox.information(self, "Çeviri tamam, küçük bir eksik var", llm.warning)
 
+        self.meter = llm
         self._start(job, finish, self._partial)
 
     def _partial(self, result):
@@ -739,7 +805,8 @@ class MainWindow(QMainWindow):
             box.lineEdit().editingFinished.connect(lambda term=t, b=box: self._pick(term, b.currentText()))
             self.term_table.setCellWidget(row, 1, box)
             item = _cell(self._status_text(t))
-            item.setForeground(QColor(STATUS_COLOR.get(t.status, "#8a8f98")))
+            colors = {STRONG: "#66dcc3", WEAK: "#c0c6d6", MIXED: "#ffd18c", MANUAL: "#91b9ff"} if self.settings.dark_mode else STATUS_COLOR
+            item.setForeground(QColor(colors.get(t.status,"#8a8f98")))
             self.term_table.setItem(row, 2, item)
         self.term_table.resizeRowsToContents()
         self._show_term()
@@ -801,7 +868,8 @@ class MainWindow(QMainWindow):
         self.cue_table.setRowCount(len(self.doc.cues))
         for row, c in enumerate(self.doc.cues):
             cells = (_cell(("♪ " if c.song else "") + subs.format_time(c.start)),
-                     _cell(self._original(c), editable=True), _cell(c.target, editable=True))
+                     _cell(self._original(c), editable=True), _cell(c.target, editable=True), _cell("–"))
+            cells[3].setTextAlignment(Qt.AlignCenter)
             for column, item in enumerate(cells):
                 if c.song:
                     item.setForeground(QBrush(SONG))
@@ -810,6 +878,10 @@ class MainWindow(QMainWindow):
         self.filling = False
         self.player.set_cues(self.doc.cues)
         self._filter(self.search.text())
+        if self.doc.cues and not self._rows():
+            self.cue_table.blockSignals(True)
+            self.cue_table.selectRow(0)
+            self.cue_table.blockSignals(False)
 
     @staticmethod
     def _original(cue: Cue) -> str:
@@ -828,7 +900,7 @@ class MainWindow(QMainWindow):
         return sorted({i.row() for i in self.cue_table.selectedIndexes()})
 
     def _cue_edited(self, item: QTableWidgetItem):
-        if self.filling or item.column() == 0:
+        if self.filling or item.column() not in (1,2):
             return
         cue, original = self.doc.cues[item.row()], item.column() == 1
         if item.text() == (self._original(cue) if original else cue.target):
@@ -843,41 +915,54 @@ class MainWindow(QMainWindow):
             self.filling = False
         else:
             cue.source = item.text()
+        self.cue_table.resizeRowToContents(item.row())
         self.player.refresh()
         self._changed()
 
     def _filter(self, text: str):
         text = text.strip().lower()
         for row, c in enumerate(self.doc.cues):
-            self.cue_table.setRowHidden(row, bool(text) and text not in f"{c.source}\n{c.romaji}\n{c.target}".lower())
+            hidden = (bool(text) and text not in f"{c.source}\n{c.romaji}\n{c.target}\n{c.sign}\n{c.speaker}".lower())
+            self.cue_table.setRowHidden(row, hidden or self.review_only.isChecked() and row not in self.review_rows)
 
     def _row_selected(self):
+        if self.filling:
+            return
+        if self.selected() != self.repeat_row:
+            self.stop_loop()
+        self.desk_state()
         rows = self._rows()
         if len(rows) == 1 and rows[0] != self.player.row and rows[0] < len(self.doc.cues):
             self.player.seek(self.doc.cues[rows[0]].start + 1)
 
     def _follow(self, row: int):
         """Oynatırken çalan satırı gösterir. Kullanıcı bir şey yazıyorsa karışmaz."""
-        if row < 0 or self.worker or self.cue_table.state() == QAbstractItemView.EditingState:
+        if row < 0 or self.worker or self.repeat_row >= 0 or self.cue_table.state() == QAbstractItemView.EditingState:
             return
         if self.player.b_play.text() == "Duraklat":
             self.cue_table.blockSignals(True)
+            if self.cue_table.isRowHidden(row):
+                self.cue_table.blockSignals(False)
+                return
             self.cue_table.selectRow(row)
             self.cue_table.blockSignals(False)
+            self.desk_state()
 
     def _go_to(self, row: int):
+        if self.review_only.isChecked() and row not in self.review_rows:
+            self.review_only.setChecked(False)
         self.search.clear()
         self.cue_table.selectRow(row)
         self.player.seek(self.doc.cues[row].start + 1)
         self.cue_table.scrollToItem(self.cue_table.item(row, 0), QAbstractItemView.PositionAtCenter)
 
     def _push_undo(self):
-        self.undo_stack.append(copy.deepcopy(self.doc.cues))
+        self.undo_stack.append(copy.deepcopy((self.doc.cues, self.doc.profiles, self.doc.gaps)))
         del self.undo_stack[:-UNDO_LIMIT]
 
     def undo(self):
         if self.undo_stack:
-            self.doc.cues = self.undo_stack.pop()
+            self.doc.cues, self.doc.profiles, self.doc.gaps = self.undo_stack.pop()
             self._show_all()
             self._changed()
 
@@ -982,8 +1067,10 @@ class MainWindow(QMainWindow):
                                            3600, 2)
         if ok and value:
             ms = int(value * 1000)
-            self.doc.gaps = [(a + ms, b + ms) for a, b in self.doc.gaps]
-            self._edit(lambda cues: subs.shift(cues, ms))
+            def move(cues):
+                self.doc.gaps = [(a + ms, b + ms) for a, b in self.doc.gaps]
+                subs.shift(cues, ms)
+            self._edit(move)
 
     def replace_text(self):
         d = ReplaceDialog(self)
@@ -1008,7 +1095,7 @@ class MainWindow(QMainWindow):
             return
         self._push_undo()
         title, cues, terms, media = self._current_title(), self.doc.cues, self._active_terms(), self.media
-        extra, suffixes = self.settings.extra_prompt, self._honorifics()
+        extra, suffixes = studio.style_notes(self.settings.extra_prompt, self.doc.profiles), self._honorifics()
 
         def job(progress, cancelled, partial):
             self._wire(llm, cancelled, progress)
@@ -1019,6 +1106,7 @@ class MainWindow(QMainWindow):
             self._show_all()
             self.message.setText(f"{len(rows)} satır yeniden çevrildi.")
 
+        self.meter = llm
         self._start(job, finish, self._partial)
 
     # --- kontrol ---
@@ -1042,6 +1130,7 @@ class MainWindow(QMainWindow):
             left = f" {len(self.fixable)} satır kaldı, onlara elle bak." if self.fixable else ""
             self.message.setText(f"{count} satır düzeltildi.{left}")
 
+        self.meter = llm
         self._start(job, finish, self._partial)
 
     def _open_gaps(self) -> list[tuple[int, int]]:
@@ -1079,12 +1168,28 @@ class MainWindow(QMainWindow):
             serious = issue.code in ("bos", "terim", "saygi", "dil", "kisi", "ingilizce")
             if serious or issue.row not in colors:
                 colors[issue.row] = BAD if serious else WARN
+        scores, reasons, evidence = studio.review(self.doc.cues, self._active_terms(), found)
+        self.review_rows = {i for i, why in enumerate(reasons) if why}
+        self.review_only.setText(f"İncelenecekler ({len(self.review_rows)})")
+        self.source_count.setText(f"Türkçe kaynak desteği    {evidence[0]} / {evidence[1]} terim" if evidence[1]
+                                  else "Terim seçerek kullanım örneklerini görebilirsin.")
         count = self.issues.count()
         self.tabs.setTabText(1, f"Kontrol ({count})" if count else "Kontrol")
         self.filling = True
         for row in range(self.cue_table.rowCount()):
             self.cue_table.item(row, 2).setData(Qt.BackgroundRole, colors.get(row))
+            value, why = scores[row], reasons[row]
+            item = self.cue_table.item(row, 3)
+            item.setText(str(value) if value is not None else "–")
+            item.setToolTip("\n".join(why) or ("Kontrol kurallarına takılmadı." if value is not None else "Henüz çevrilmedi."))
+            light = not self.settings.dark_mode
+            color = (("#a43636" if light else "#ff9692") if value is not None and value<75 else
+                     ("#975a10" if light else "#f7c17f") if why else
+                     ("#056552" if light else "#64d7be") if value is not None else "#8792a6")
+            item.setForeground(QBrush(QColor(color)))
         self.filling = False
+        self._filter(self.search.text())
+        self.desk_state()
         ok, total, _ = consistency(self.doc.cues, self._active_terms())
         self.score.setText(f"Terim tutarlılığı: %{100 * ok / total:.0f} ({ok}/{total})" if total else "")
 
@@ -1113,6 +1218,7 @@ class MainWindow(QMainWindow):
             result = evaluate.compare(llm, cues, terms, media, title, progress, cancelled, reference, extra, suffixes)
             return evaluate.report(title, cues, terms, result, llm.model)
 
+        self.meter = llm
         self._start(job, self._save_report)
 
     def _save_report(self, text: str):
@@ -1127,6 +1233,7 @@ class MainWindow(QMainWindow):
 
     def open_settings(self):
         SettingsDialog(self.settings, self).exec()
+        theme.apply(self.settings.dark_mode)
         self.player.look = self.settings.look()
         self.player.refresh()
         self._fill_terms()  # saygı eki ayarı terim listesini ve kontrolü değiştirir

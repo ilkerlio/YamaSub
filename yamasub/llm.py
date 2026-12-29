@@ -143,6 +143,7 @@ class LLM:
         self.batch = batch
         self.requests = 0  # yanıtlanan istek sayısı
         self.tokens = 0  # bu nesneyle harcanan toplam token
+        self.input_tokens = self.output_tokens = self.unpriced = 0
         self.warning = ""  # iş bitti ama bir adım eksik kaldıysa kullanıcıya gösterilecek not
         self.one_model = False  # True ise ilk yanıttan sonra model değişmez
         self.cancelled: Callable[[], bool] = lambda: False
@@ -216,16 +217,31 @@ class LLM:
             text += f" Günlük hakların yenilenme saati: {next_reset()}."
         return text + "".join(f"\n• {r.model}: {r.reason}" for r in bad if len(bad) > 1)
 
-    def _request(self, route: Route, system: str, user: str) -> dict:
+    def image_json(self, system: str, text: str, frames: list[str]) -> dict:
+        """Görsel veri yalnızca onaylanan ana uç noktaya gönderilir, yedeklere yönlendirilmez."""
+        if self.cancelled():
+            raise Cancelled()
+        try:
+            return self._request(self.routes[0], system, text, frames)
+        except _Trouble as exc:
+            raise LLMError(f"Görsel istek başarısız: {exc.reason}") from None
+
+    def _request(self, route: Route, system: str, user: str, frames: list[str] | None = None) -> dict:
         if route.system_role:
             messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
         else:
             messages = [{"role": "user", "content": f"{system}\n\n{user}"}]
+        if frames:
+            messages[-1]["content"] = [
+                {"type": "text", "text": messages[-1]["content"]},
+                *({"type": "image_url", "image_url": {"url": frame}} for frame in frames),
+            ]
         body = {"model": route.model, "messages": messages}
         if route.json_mode:
             body["response_format"] = {"type": "json_object"}
         try:
-            r = self.http.post(f"{route.url}/chat/completions", json=body, headers=_headers(route), timeout=TIMEOUT)
+            options = {"allow_redirects": False, "timeout": (10, 75)} if frames else {"timeout": TIMEOUT}
+            r = self.http.post(f"{route.url}/chat/completions", json=body, headers=_headers(route), **options)
         except requests.ReadTimeout:
             raise _Trouble("zamanında yanıt vermedi", wait=120) from None  # zaten dakikalarca beklendi
         except requests.RequestException as exc:
@@ -237,6 +253,8 @@ class LLM:
             raise _Trouble("şu an çok yoğun (503)", wait=min(120.0, _retry_after(r)))
         if code >= 500:
             raise _Trouble(f"sunucu hatası {code}", wait=min(120.0, _retry_after(r)))
+        if frames and code in (400, 415, 422):
+            raise LLMError("Model görsel isteği kabul etmedi. Ayarlardan görüntü ve JSON destekleyen bir model seç.")
         if code == 400 and "api key" not in _text(r).lower():
             # Bazı modeller (ör. Gemma) JSON ayarını veya sistem mesajını kabul etmez, istem ikisi olmadan da yeterli
             if route.json_mode:
@@ -255,7 +273,14 @@ class LLM:
         self.current, route.failures, route.reason = route, 0, ""
         try:
             data = r.json()
-            self.tokens += int((data.get("usage") or {}).get("total_tokens") or 0)
+            usage = data.get("usage") or {}
+            prompt = int(usage.get("prompt_tokens") or 0)
+            reply = int(usage.get("completion_tokens") or 0)
+            self.input_tokens += prompt
+            self.output_tokens += reply
+            self.tokens += int(usage.get("total_tokens") or prompt + reply)
+            if not {"prompt_tokens", "completion_tokens"} <= usage.keys():
+                self.unpriced += 1
             content = data["choices"][0]["message"].get("content")
             if not (content or "").strip():
                 raise Refused("LLM boş yanıt verdi.")

@@ -64,6 +64,21 @@ def _session(file: Path, shape: tuple[int, ...], providers: list):
     return ort.InferenceSession(str(file), options, providers=providers)
 
 
+def _metal_available() -> bool:
+    """Grafik oturumu olmayan Mac'lerde CoreML denemesi süreci düşürebiliyor."""
+    import ctypes
+    import sys
+
+    if sys.platform != "darwin":
+        return True
+    try:
+        device = ctypes.CDLL("/System/Library/Frameworks/Metal.framework/Metal").MTLCreateSystemDefaultDevice
+        device.restype = ctypes.c_void_p
+        return bool(device())
+    except (OSError, AttributeError):
+        return False
+
+
 class Upscaler:
     """Kareleri büyütür.
 
@@ -81,7 +96,8 @@ class Upscaler:
         started = time.perf_counter()
         truth = cpu.run(None, {"raw": sample})[0].astype(np.int16)
         self.session, self.engine, self.seconds = cpu, "işlemci", time.perf_counter() - started
-        for name, providers in _engines(safe):
+        metal = _metal_available()
+        for name, providers in _engines(safe or not metal):
             if known.get(key, name) != name:
                 continue
             progress(f"En hızlı yöntem aranıyor: {name}")
@@ -96,7 +112,7 @@ class Upscaler:
                 continue
             if np.abs(out - truth).mean() < 2 and seconds < self.seconds:
                 self.session, self.engine, self.seconds = session, name, seconds
-        if memory and not safe:
+        if memory and not safe and (metal or self.engine != "işlemci"):
             with suppress(OSError):
                 memory.parent.mkdir(parents=True, exist_ok=True)
                 memory.write_text(json.dumps({**known, key: self.engine}, ensure_ascii=False), encoding="utf-8")

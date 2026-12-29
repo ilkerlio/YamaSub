@@ -14,6 +14,7 @@
 </p>
 
 <p align="center"><b>English</b> · <a href="README.tr.md">Türkçe</a></p>
+<p align="center"><a href="#getting-started">Get started</a> · <a href="https://github.com/ilkerlio/YamaSub/archive/refs/heads/main.zip">Download source</a> · <a href="CHANGELOG.md">1.6.0 release notes</a></p>
 
 YamaSub is a desktop app that turns a Japanese anime episode into Turkish subtitles. It listens to the audio, tells
 speakers apart, translates with an LLM and can burn the result into a 1080p video.
@@ -24,9 +25,26 @@ checks that every line sticks to it.
 
 The name comes from *yamabiko*, the mountain spirit of Japanese folklore that answers your voice with an echo.
 
+![YamaSub 1.6.0 showing scene review, line checks and the audio waveform](docs/studyo.png)
+
+*The Turkish interface with a sample scene and example translations. [Step-by-step guide in Turkish](BASLANGIC.md).*
+
+## Studio tools in 1.6.0
+
+- **Scene translation.** Compare suggestions for a single subtitle using nearby dialogue and up to three video frames. Choose which edits to apply.
+- **On-screen text.** Read signs in a paused frame with a vision model or try experimental local OCR on macOS.
+- **Characters and voices.** Label speakers, save dialogue style notes, compare voices locally and reuse earlier translations within a project.
+- **Timing and review.** Drag boundaries on the waveform, loop a line and preview alignment to speech and cuts. Press F8 to review flagged lines and export a report.
+- **Session usage.** Switch between light and dark themes, track tokens and requests, and enter unit prices to estimate cost.
+
+<details>
+<summary>Translation demo with the previous interface</summary>
+
 ![Demo: open an episode, research terms, translate, preview](docs/demo.gif)
 
 *The real interface (in Turkish) with a made-up scene and canned LLM replies. Processing time is cut.*
+
+</details>
 
 **Built with** Python, PySide6 (Qt), faster-whisper, ONNX Runtime, FFmpeg and any OpenAI-compatible LLM API.
 
@@ -41,7 +59,7 @@ The name comes from *yamabiko*, the mountain spirit of Japanese folklore that an
   shown next to every decision, so the user can overrule them.
 - **Translation with checks.** Missing terms, dropped honorifics, reading speed and overlong lines are detected in code
   and sent back for one repair pass.
-- **Works on free API tiers.** A 350-line episode takes 5 to 6 requests. When a model is overloaded or out of quota,
+- **Text translation fallback.** Request counts vary with episode length and repair passes. When a model is overloaded or out of quota,
   the next one takes over, and interrupted work resumes where it stopped.
 - **Video export.** Burned-in or embedded subtitles, with optional AI upscaling that runs locally.
 
@@ -127,6 +145,10 @@ Keys are kept in the system keychain. The Whisper model is downloaded on first u
 To try it without a video of your own, open `ornek/ornek.srt` and add `ornek/ornek_forum.txt` with
 **Terimler > Forum dosyası ekle**.
 
+**Try the editor without an API key.** Open `ornek/ornek.srt`, double-click a Turkish cell and type your translation. Select **Sesi yükle** to display the audio waveform. Drag either boundary and use **Döngü** to loop the current line.
+
+**Upgrading.** Version 1.6 reads v1 and v2 projects and writes v3. Keep a copy of the original `.altyazi` file if you need to reopen it in an older version.
+
 There is also a command line:
 
 ```
@@ -140,7 +162,7 @@ python main.py video episode1.mkv --1080p
 ```
 pip install -r requirements.txt -r requirements-dev.txt
 ruff check .
-pytest
+python -m pytest -q -rs
 ```
 
 More than 300 tests run on Linux, macOS and Windows without network access or API keys. They drive the real window
@@ -157,6 +179,7 @@ against a local mock LLM server, render subtitles with ffmpeg and check audio an
 | `yamasub/translate.py`, `llm.py`, `quality.py`, `honorifics.py` | Translation, model fallback, checks |
 | `yamasub/style.py`, `video.py`, `upscale.py` | Subtitle look, video export, AI upscaling |
 | `yamasub/evaluate.py` | CER, chrF2 and the evaluation report |
+| `yamasub/scene.py`, `studio.py` | Scene review, OCR, translation memory, timing and voice comparison |
 | `yamasub/gui/`, `cli.py` | PySide6 interface and command line |
 
 Interface and code comments are in Turkish.
@@ -165,13 +188,16 @@ Interface and code comments are in Turkish.
 
 - The forum reader follows `robots.txt`, identifies itself, waits 2 seconds between requests and stops when a site
   refuses. It reads at most 4 threads per site, stores no user names and keeps counts instead of posts.
-- Audio and video never leave the computer. Subtitle text and short forum excerpts go to the LLM service you configure.
-  AniList, AniSkip and AniSub only learn which series and episode you are working on.
+- Audio processing stays local. Normal translation sends subtitle text and short forum excerpts to your configured LLM service.
+- Automatic and batch translation send no frames. After confirmation, scene translation sends up to three frames, nearby lines, relevant terms and character notes to the primary provider. Visual OCR sends one frame. Image requests do not follow redirects or switch providers.
+- Experimental local OCR uses Apple Vision and Swift command-line tools on macOS. It never switches to a cloud service.
+- AniList, AniSkip and AniSub only learn which series and episode you are working on.
 - Lyrics are not downloaded. They come from speech recognition or from what you paste.
 - Use it only with content you have the right to watch, and do not commit copyrighted subtitles.
 
 ## Limitations
 
+- Line scores flag rule violations. A high score cannot establish translation accuracy.
 - Lyrics, shouting and overlapping speech are still misheard often.
 - Speakers are told apart by voice only. A character who whispers and then shouts may be taken for two people.
 - Little-known series may have no forum evidence, in which case terms are marked as weak.

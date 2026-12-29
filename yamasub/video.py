@@ -408,6 +408,8 @@ def export(job: Job, progress: Callable[[int, str], None], cancelled: Callable[[
         raise VideoError("Kapatılabilir altyazı için çıktı .mkv olmalı.")
     if out.exists() and os.path.samefile(out, job.source):
         raise VideoError("Çıktı, asıl videonun üzerine yazılamaz.")
+    if not out.parent.is_dir():
+        raise VideoError("ffmpeg için çıktı klasörü bulunamadı.")
     part = out.with_name(f"{out.stem}.yarim{out.suffix}")
     try:
         with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryFile() as errors:

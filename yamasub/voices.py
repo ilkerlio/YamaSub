@@ -61,7 +61,7 @@ class Activity:
         """Konuşma aralıkları. Kısa kesintiler birleştirilir, çok kısa parçalar atılır."""
         out: list[list[float]] = []
         start = None
-        for i, p in enumerate(np.append(self.speech, 0.0)):
+        for i, p in enumerate(np.append(self.speech, [0.0])):
             if start is None and p >= on:
                 start = i
             elif start is not None and p < off:

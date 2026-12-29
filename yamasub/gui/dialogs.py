@@ -125,6 +125,23 @@ class SettingsDialog(QDialog):
         form.addRow("İkinci model", self.backup_model)
         form.addRow("İkinci API key", self.backup_key)
         tabs.addTab(_page(form), "LLM")
+        form = QFormLayout()
+        self.dark = QCheckBox("Koyu tema", checked=settings.dark_mode)
+        self.visual = QLineEdit(settings.vision_model, placeholderText="Boşsa ana model kullanılır")
+        self.input_cost = _spin(0, 100000, .01)
+        self.output_cost = _spin(0, 100000, .01)
+        for box, value in ((self.input_cost, settings.input_rate),(self.output_cost,settings.output_rate)):
+            box.setDecimals(4)
+            box.setValue(value)
+        form.addRow("Arayüz",self.dark)
+        form.addRow("Görsel model",self.visual)
+        form.addRow(QLabel("Sahne ve görsel OCR işlemleri görüntü destekli bir model gerektirir. "
+                           "Ana API adresi ve anahtarı kullanılır. Gönderimden önce onay alınır.",wordWrap=True))
+        form.addRow("Giriş (USD / 1 milyon token)",self.input_cost)
+        form.addRow("Çıkış (USD / 1 milyon token)",self.output_cost)
+        form.addRow(QLabel("İsteğe bağlı tahmin. Oturumdaki tüm modeller için aynı tarife kullanılır. "
+                           "İki değer de sıfırsa maliyet tahmini kapalıdır.",wordWrap=True))
+        tabs.addTab(_page(form), "Stüdyo")
 
         form = QFormLayout()
         self.whisper = QComboBox(editable=True)
@@ -324,6 +341,9 @@ class SettingsDialog(QDialog):
         s = self.settings
         s.llm_model, s.llm_url = self.model.currentText().strip(), self.url.text().strip()
         s.batch_lines = self.batch.value()
+        s.dark_mode = self.dark.isChecked()
+        s.vision_model = self.visual.text().strip()
+        s.input_rate, s.output_rate = self.input_cost.value(), self.output_cost.value()
         s.fallback_models, s.honorifics = self.spares.text().strip(), self.honorifics.isChecked()
         s.extra_prompt = self.extra.toPlainText().strip()
         s.whisper_model, s.audio_language = self.whisper.currentText().strip(), self.lang.currentData()

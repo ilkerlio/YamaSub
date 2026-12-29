@@ -14,6 +14,7 @@
 </p>
 
 <p align="center"><a href="README.md">English</a> · <b>Türkçe</b></p>
+<p align="center"><a href="BASLANGIC.md">Hızlı başlangıç</a> · <a href="https://github.com/ilkerlio/YamaSub/archive/refs/heads/main.zip">Kaynak kodu indir</a> · <a href="CHANGELOG.md">1.6.0 sürüm notları</a></p>
 
 YamaSub, anime bölümünü Japonca konuşmadan Türkçe altyazıya çeviren masaüstü programı. Farkı terimlerde:
 "nakama" mı "yoldaş" mı gibi tartışmalı karşılıkları LLM'e bırakmaz. Türk izleyicilerin forumlarda ve X'te
@@ -21,9 +22,26 @@ ne yazdığını, eski Türkçe çevirilerin ne kullandığını sayarak seçer.
 
 Adı *yamabiko*'dan gelir: Japon efsanelerinde sesine yankıyla cevap veren dağ ruhu.
 
+![YamaSub 1.6.0’da sahne inceleme, satır puanları ve ses dalgası](docs/studyo.png)
+
+*Örnek sahne ve çevirilerle YamaSub 1.6.0. [İki dakikalık denemeyi aç](BASLANGIC.md).*
+
+## Stüdyo araçları
+
+- **Sahneye göre çevir.** Seçtiğin repliği komşu konuşmalar ve en fazla üç görüntü karesiyle incele. Önerileri karşılaştırıp uygulayacağın çeviriyi seç.
+- **Tabela yazıları.** Durdurduğun karedeki yazıları görsel OCR ile oku. macOS’ta deneysel yerel OCR seçeneği de var.
+- **Karakterler ve ses.** Konuşmacıya ad ve üslup notu ekle. Ses benzerliğini yerel olarak karşılaştır, proje içindeki eski çevirileri yeniden kullan.
+- **Zamanlama ve denetim.** Ses dalgasında satır sınırlarını sürükle, repliği döngüde dinle ve hizalama önerisini incele. F8 ile işaretli satırları gez, kontrol raporunu dışa aktar.
+- **Oturum.** Açık veya koyu tema seç, istek ve token sayılarını takip et. Birim fiyatları girdiğinde tahmini maliyeti görebilirsin.
+
+<details>
+<summary>Önceki arayüzle kısa çeviri demosu</summary>
+
 ![Tanıtım: bölümü aç, terimleri araştır, çevir, izle](docs/demo.gif)
 
 *Gerçek arayüz, uydurma bir sahne ve hazır LLM yanıtlarıyla. Bekleme süreleri kesildi.*
+
+</details>
 
 ![Opening yazısı ve iki kişilik satır](docs/satirlar.png)
 
@@ -86,11 +104,7 @@ Anahtarlar Anahtar Zinciri'nde ya da Windows Kimlik Bilgisi Yöneticisi'nde sakl
 
 ### Ücretsiz Gemini ile
 
-Ücretsiz katmanda günlük istek sayısı modele göre değişir. Aralık 2026'da geliştiricilerin bildirdiği sınırlar:
-Flash modelleri günde 20, Flash-Lite modelleri 500, Gemma 4 modelleri 14.400 istek. Kendi sınırlarını AI Studio'da
-görebilirsin ([Google'ın açıklaması](https://ai.google.dev/gemini-api/docs/rate-limits)).
-
-350 satırlık bir bölüm 5-6 istek harcar. Bir modelin hakkı bitince program beklemeden sıradaki yedeğe geçer,
+Güncel kotaları hesabından kontrol et ([Google’ın açıklaması](https://ai.google.dev/gemini-api/docs/rate-limits)). İstek sayısı bölüm uzunluğu, kullanılan model ve düzeltme sayısına göre değişir. Bir modelin hakkı bitince program beklemeden sıradaki yedeğe geçer,
 hepsi biterse hakların ne zaman yenileneceğini söyler.
 
 **503 hatası** Google'ın o modelde yer kalmadığını söyler, sorun sende değildir. Program yoğun modeli kısa süre
@@ -111,6 +125,8 @@ bilgisayarda saklar ve aynı seri için bir ay yeniden sormaz.
 Elindeki dosyaları **Terimler > Eski Türkçe çeviri ekle** ile ver (.srt, .ass, .zip, .rar).
 
 ## Kullanım
+
+**Eski projeler.** YamaSub 1.6 önceki iki proje biçimini açar. Yeni .altyazi dosyaları v3 biçimindedir. Eski sürüme dönme ihtimalin varsa özgün dosyanın bir kopyasını sakla.
 
 1. Anime adını yaz, videoyu aç.
 2. **Hepsini yap**'a bas ya da terimleri kontrol etmek için önce **Terimleri araştır**.
@@ -208,6 +224,8 @@ tutarlılığını ve insan çevirisi verilirse chrF2 puanını raporlar.
 
 ## Veri ve gizlilik
 
+- **Hepsini yap** ve toplu işlem görüntü göndermez. **Sahneye göre çevir** onayından sonra en fazla üç kareyi, yakın konuşmaları, ilgili terimleri ve karakter bilgilerini seçili ana servise gönderir. **Görsel OCR** tek kare gönderir. Görüntü istekleri yedek servise geçmez.
+- **Yerel OCR** görüntüyü cihazda işler. Bu seçenek macOS’ta Apple Vision ve Swift komut satırı araçlarını gerektirir. Başarısız olursa buluta geçmez.
 - Forum okuyucusu `robots.txt` kurallarına uyar, kendini açık bir User-Agent ile tanıtır, istekler arasında
   2 saniye bekler. Site reddederse engeli aşmaya çalışmaz.
 - Site başına en fazla 4 konu, konu başına 5 sayfa okunur.
@@ -223,8 +241,9 @@ tutarlılığını ve insan çevirisi verilirse chrF2 puanını raporlar.
 
 ## Bilinen sınırlar
 
+- Satır puanı kural tabanlıdır. Düşük puan inceleme gerektirebilir. Yüksek puan çevirinin anlamını doğrulamaz.
 - Şarkı, bağırma ve üst üste konuşmada ses tanıma hata yapar.
-- Kişi ayrımı sese bakar: aynı karakter bir fısıldayıp bir bağırırsa iki kişi sanılabilir. Konuşanın adını yazmaz.
+- Ses karşılaştırması benzerlik ölçer. Aynı karakter fısıldayıp bağırdığında eşleşme zayıflayabilir. Önerilen karakter adını uygulamadan önce kontrol et.
 - Kanjinin birden çok okunuşu varsa şarkının Latin harfli yazımı yanlış olabilir, satırda düzeltebilirsin.
 - Üstünde konuşma olan opening'ler otomatik işaretlenmez.
 - Mac'te ses tanıma işlemciyle çalışır.
@@ -256,6 +275,7 @@ tutarlılığını ve insan çevirisi verilirse chrF2 puanını raporlar.
 | `style.py` | Altyazının font ve boyutu, fontu .ass içine gömme |
 | `video.py`, `upscale.py` | Altyazılı video, AI ile büyütme |
 | `evaluate.py` | CER, chrF2 ve rapor |
+| `scene.py`, `studio.py` | Sahne önerileri, OCR, çeviri hafızası, süre ve ses karşılaştırması |
 | `gui/`, `cli.py` | Masaüstü arayüzü ve komut satırı |
 
 ## Testler
@@ -263,7 +283,7 @@ tutarlılığını ve insan çevirisi verilirse chrF2 puanını raporlar.
 ```
 pip install -r requirements.txt -r requirements-dev.txt
 ruff check .
-pytest
+python -m pytest -q -rs
 ```
 
 İnternet veya API anahtarı gerekmez. Sürümlerde nelerin değiştiği [CHANGELOG.md](CHANGELOG.md) dosyasında (İngilizce).

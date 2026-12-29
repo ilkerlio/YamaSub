@@ -31,6 +31,9 @@ class Cue:
     event: int = -1  # asıl dosyadaki satırın sırası, stil ve konumu korumak için
     song: str = ""  # şarkı sözüyse "op" (opening) veya "ed" (ending)
     romaji: str = ""  # şarkı sözünün Latin harfli yazımı, ekranın üstünde görünür
+    speaker: str = ""
+    tone: str = ""
+    sign: str = ""  # bu zaman aralığı boyunca ayrıca gösterilecek tabela
 
 
 @dataclass
@@ -38,6 +41,7 @@ class Document:
     cues: list[Cue] = field(default_factory=list)
     original: pysubs2.SSAFile | None = None
     gaps: list[tuple[int, int]] = field(default_factory=list)  # ses var ama yazısı çıkmadı, ms
+    profiles: dict[str, str] = field(default_factory=dict)
 
 
 def unix_lines(text: str) -> str:
@@ -121,6 +125,10 @@ def save(doc: Document, path: str | Path, bilingual: bool = False, look: Look | 
     kept = [ev for ev in events if not _is_speech(ev)]  # yorumlar ve çizimler aynen kalır
     missing = 0
     for cue in doc.cues:
+        if cue.sign.strip():
+            above = r"{\an8}" if ext == ".ass" else _ABOVE
+            label = cue.sign.strip().replace("\r", "").replace("\n", r"\N")
+            kept.append(pysubs2.SSAEvent(cue.start, cue.end, above + label, layer=1))
         text = cue.target.strip()
         if cue.song:
             missing += not text and not only_english(cue.source)
@@ -156,7 +164,10 @@ def merge(cues: list[Cue], first: int, last: int) -> None:
     cues[first:last + 1] = [Cue(group[0].start, max(c.end for c in group),
                                 joiner.join(" ".join(dialog(c.source)) for c in group),
                                 " ".join(" ".join(dialog(c.target)) for c in group if c.target), group[0].event,
-                                group[0].song, " ".join(c.romaji for c in group if c.romaji))]
+                                group[0].song, " ".join(c.romaji for c in group if c.romaji),
+                                group[0].speaker if len({c.speaker for c in group}) == 1 else "",
+                                group[0].tone if len({c.tone for c in group}) == 1 else "",
+                                "\n".join(dict.fromkeys(c.sign for c in group if c.sign)))]
 
 
 def _halve(text: str) -> tuple[str, str]:
@@ -178,7 +189,8 @@ def split(cues: list[Cue], i: int) -> None:
     ratio = len(s1) / max(1, len(s1) + len(s2)) if s2 else 0.5
     mid = c.start + int((c.end - c.start) * ratio)
     r1, r2 = _halve(c.romaji)
-    cues[i:i + 1] = [Cue(c.start, mid, s1, t1, c.event, c.song, r1), Cue(mid, c.end, s2, t2, c.event, c.song, r2)]
+    cues[i:i + 1] = [Cue(c.start, mid, s1, t1, c.event, c.song, r1, c.speaker, c.tone, c.sign),
+                         Cue(mid, c.end, s2, t2, c.event, c.song, r2, c.speaker, c.tone, c.sign)]
 
 
 def shift(cues: list[Cue], ms: int) -> None:

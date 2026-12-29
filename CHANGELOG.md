@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.6.0 (2026-12-29)
+
+- Review scene-aware translations and OCR suggestions before applying them. Image requests never fall back to another provider.
+- Compare character voices locally, save character styles, and reuse earlier translations in the same project.
+- Review rule-based line scores and glossary support separately. Filter issues and export a text report.
+- Edit subtitle boundaries on a waveform, loop dialogue and review speech and cut alignment.
+- Add dark and light themes, session usage estimates, and a CPU fallback for Macs without a Metal device.
+- Project format v3 reads v1 and v2. Keep a separate copy for older versions.
+
 ## 1.5.0 (2026-12-23)
 
 - Renamed from Altyazı Asistanı to YamaSub, with an icon, a start screen and an about box. Settings, saved API keys and

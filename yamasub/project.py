@@ -14,7 +14,7 @@ from .subs import Cue, Document
 from .terms import Term
 
 EXT = ".altyazi"
-VERSION = 2  # 2: iki kişilik satır, şarkı sözleri, yazısız kalan konuşmalar
+VERSION = 3  # 3: konuşmacı, üslup, sahne yazıları ve proje içi karakter profilleri
 
 
 @dataclass
@@ -33,7 +33,7 @@ def save(project: Project, path: str | Path) -> None:
         "version": VERSION, "title": project.title, "path": project.path,
         "media": asdict(project.media) if project.media else None,
         "original": doc.original.to_string("ass") if doc.original else None,
-        "cues": [asdict(c) for c in doc.cues], "gaps": doc.gaps,
+        "cues": [asdict(c) for c in doc.cues], "gaps": doc.gaps, "profiles": doc.profiles,
         "terms": [term_to_dict(t) for t in project.terms],
     }
     path = Path(path)
@@ -53,7 +53,7 @@ def load(path: str | Path) -> Project:
         if media:
             media = Media(media["id"], media["titles"], [tuple(n) for n in media["names"]], media.get("mal", 0))
         return Project(Document([Cue(**c) for c in data["cues"]], original,
-                                [tuple(g) for g in data.get("gaps", [])]),
+                                [tuple(g) for g in data.get("gaps", [])], data.get("profiles", {})),
                        [term_from_dict(t) for t in data["terms"]], data["title"], media, data["path"], data["version"])
     except (KeyError, TypeError, AttributeError, json.JSONDecodeError) as exc:
         raise ValueError("Proje dosyası bozuk veya bu programa ait değil.") from exc

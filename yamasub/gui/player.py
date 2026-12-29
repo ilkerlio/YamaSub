@@ -50,6 +50,7 @@ class Player(QWidget):
         super().__init__(parent)
         self.cues: list[Cue] = []
         self.starts: list[int] = []
+        self.loop_span = None
         self.row = -1
         self.pending = -1  # video yüklenince gidilecek yer
         self.path = ""  # açık video
@@ -105,6 +106,7 @@ class Player(QWidget):
         self.b_play.setEnabled(False)
 
     def load(self, path: str) -> None:
+        self.loop_span = None
         self.player.stop()
         self.pending, self.path = -1, path
         self.b_play.setEnabled(bool(path))
@@ -158,6 +160,11 @@ class Player(QWidget):
             self.player.setActiveAudioTrack(japanese)
 
     def _position(self, ms: int) -> None:
+        if self.loop_span and self.player.playbackState() == QMediaPlayer.PlayingState:
+            start, end = self.loop_span
+            if ms >= min(end, self.player.duration() or end) - 25 and ms > start+100:
+                self.player.setPosition(start)
+                return
         if not self.slider.isSliderDown():
             self.slider.setValue(ms)
         self.time.setText(format_time(ms))
@@ -187,6 +194,11 @@ class Player(QWidget):
         size = round(vw * ratio), round(vh * ratio)
         image = caption.render_song(*song_lines(cue), self.look.song, *size) if cue.song \
             else caption.render(text, self.look, *size)
+        if cue.sign and not cue.song:
+            top = caption.render_song(cue.sign, "", self.look.song, *size)
+            painter = QPainter(image)
+            painter.drawImage(0,0,top)
+            painter.end()
         image.setDevicePixelRatio(ratio)
         self.caption.setPixmap(QPixmap.fromImage(image))
         self.caption.setPos((w - vw) / 2, (h - vh) / 2)

@@ -223,6 +223,8 @@ def translate(llm: LLM, cues: list[Cue], terms: list[Term], media: Media | None,
         i, person = units.of[u]
         found = [f"-{romaji}" for _, romaji in honorifics.find(units.texts[u])] if honorifics and not cues[i].song else []
         return {"id": u, "text": units.texts[u], "max": units.limit(u),
+                **({"character": cues[i].speaker} if cues[i].speaker else {}),
+                **({"tone": cues[i].tone} if cues[i].tone else {}),
                 **({"speaker": person + 1} if units.people(i) > 1 else {}), **({"song": True} if cues[i].song else {}),
                 **({"honorifics": found} if found else {})}
 
